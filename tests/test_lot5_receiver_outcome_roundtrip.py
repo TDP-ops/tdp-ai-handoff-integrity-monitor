@@ -34,6 +34,12 @@ class SignedOutcomeRoundtripTests(unittest.TestCase):
         created = self.cli("receiver-init", "--private-key", self.private,
                            "--public-key", self.public)
         self.pin = created["public_key_sha256"]
+        self.registry = self.verifier / "trust.sqlite"
+        enrolled = self.cli(
+            "verifier-enroll", "--registry", self.registry,
+            "--public-key", self.public, "--receiver-id", "RECEIVER-B",
+            "--key-id", "KEY-1", "--approved-fingerprint", self.pin)
+        self.assertEqual("PINNED_KEY_ENROLLED", enrolled["status"])
 
     def cli(self, *arguments):
         proc = subprocess.run(
@@ -50,10 +56,9 @@ class SignedOutcomeRoundtripTests(unittest.TestCase):
                         "--receiver-id", "RECEIVER-B", "--key-id", "KEY-1",
                         "--output", self.report)
 
-    def verify(self, *, pin=None):
+    def verify(self):
         return self.cli("verifier-check-report", "--report", self.report,
-                        "--expected", self.expected, "--public-key", self.public,
-                        "--approved-fingerprint", pin or self.pin,
+                        "--expected", self.expected, "--registry", self.registry,
                         "--receiver-id", "RECEIVER-B", "--key-id", "KEY-1")
 
     def test_four_receiver_states_verified_by_separate_process(self):
@@ -85,11 +90,25 @@ class SignedOutcomeRoundtripTests(unittest.TestCase):
         self.report.write_text(json.dumps(report), encoding="utf-8")
         self.assertEqual("ALERT", self.verify()["status"])
 
-    def test_wrong_pinned_fingerprint_rejected(self):
+    def test_signed_report_replay_is_rejected_after_restart(self):
         self.file.write_bytes(self.target)
         self.sign()
-        self.assertEqual("public_key_fingerprint_mismatch",
-                         self.verify(pin="0" * 64)["reason"])
+        self.assertEqual("VERIFIED_LOCAL_RECEIPT", self.verify()["status"])
+        # A new verifier process reuses the persisted registry.
+        replay = self.verify()
+        self.assertEqual(("ALERT", "report_replay"),
+                         (replay["status"], replay["reason"]))
+
+    def test_untrusted_receiver_key_is_not_accepted(self):
+        self.file.write_bytes(self.target)
+        self.sign()
+        other = self.verifier / "untrusted.sqlite"
+        result = self.cli(
+            "verifier-check-report", "--report", self.report,
+            "--expected", self.expected, "--registry", other,
+            "--receiver-id", "RECEIVER-B", "--key-id", "KEY-1")
+        self.assertEqual(("UNKNOWN", "untrusted_receiver_key"),
+                         (result["status"], result["reason"]))
 
     def test_expected_context_mismatch_rejected(self):
         self.file.write_bytes(self.target)
