@@ -83,10 +83,26 @@ def _load_private(path):
 
 
 def _receiver_sign(args):
+    # Check receiver-observed bytes before creating any positive signed receipt.
+    # The expected digest comes from the supplied sender record. It is only a
+    # local consistency target, not an independently authenticated sender claim.
+    plan, sent, received = _json(args.plan), _json(args.sent), _json(args.received)
+    sender_artifacts = [a for a in sent.get("artifacts", [])
+                        if isinstance(a, dict) and a.get("artifact_id") == args.artifact_id]
+    if len(sender_artifacts) != 1 or not isinstance(
+            sender_artifacts[0].get("content_sha256"), str):
+        return {"status": "UNKNOWN", "code": "EXPECTED_EVIDENCE_UNAVAILABLE",
+                "stage": "receiver_observation",
+                "reason": "Sender manifest has no unique expected artifact digest"}
+    expected = sender_artifacts[0]
+    checked = check_receiver_file(
+        file_path=args.file, expected_sha256=expected["content_sha256"],
+        expected_size=expected.get("size_bytes"))
+    if checked["status"] != "PASS_LOCAL":
+        return checked
     key = _load_private(args.private_key)
     signed = receive_and_sign(
-        plan=_json(args.plan), sent=_json(args.sent),
-        received=_json(args.received), artifact_id=args.artifact_id,
+        plan=plan, sent=sent, received=received, artifact_id=args.artifact_id,
         file_path=args.file, receiver_id=args.receiver_id,
         key_id=args.key_id, private_key=key)
     destination = Path(args.output)
