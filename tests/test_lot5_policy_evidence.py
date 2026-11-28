@@ -7,6 +7,7 @@ from cryptography.hazmat.primitives import serialization
 
 from handoff_monitor.policy_evidence import (
     sign_policy_grant, verify_policy_grant, verify_event_policy_authorization,
+    authorize_action_before_execution,
 )
 from test_lot4_adversarial_lifecycle import lifecycle_case
 
@@ -43,6 +44,47 @@ class PolicyEvidenceTests(unittest.TestCase):
             issuer_policy_scope=self.scope if scope is None else scope,
             seen_grant_ids=seen, revoked_policy_refs=set(),
             revoked_issuer_keys=set())
+
+    def test_preflight_allows_preapproved_action_without_manual_intervention(self):
+        outcome = authorize_action_before_execution(
+            self.plan, self.received, self.event, self.grant(),
+            trusted_issuer_keys=self.keys, issuer_policy_scope=self.scope,
+            revoked_policy_refs=set(), revoked_issuer_keys=set())
+        self.assertEqual(("ALLOW", "VERIFIED_POLICY_GRANT"),
+                         (outcome["decision"], outcome["status"]))
+
+    def test_preflight_revocation_blocks_before_execution(self):
+        outcome = authorize_action_before_execution(
+            self.plan, self.received, self.event, self.grant(),
+            trusted_issuer_keys=self.keys, issuer_policy_scope=self.scope,
+            revoked_policy_refs={"POLICY-UNTRUSTED"}, revoked_issuer_keys=set())
+        self.assertEqual(("BLOCK", "POLICY_REVOKED"),
+                         (outcome["decision"], outcome["code"]))
+
+    def test_preflight_missing_current_policy_state_blocks(self):
+        outcome = authorize_action_before_execution(
+            self.plan, self.received, self.event, self.grant(),
+            trusted_issuer_keys=self.keys, issuer_policy_scope=self.scope)
+        self.assertEqual(("BLOCK", "POLICY_REVOCATION_STATE_UNAVAILABLE"),
+                         (outcome["decision"], outcome["code"]))
+
+    def test_preflight_disallowed_contract_action_blocks(self):
+        plan = copy.deepcopy(self.plan)
+        plan["contracts"][0]["allowed_lifecycle_events"].remove("rejected")
+        outcome = authorize_action_before_execution(
+            plan, self.received, self.event, self.grant(),
+            trusted_issuer_keys=self.keys, issuer_policy_scope=self.scope,
+            revoked_policy_refs=set(), revoked_issuer_keys=set())
+        self.assertEqual(("BLOCK", "POLICY_EVENT_NOT_ALLOWED"),
+                         (outcome["decision"], outcome["code"]))
+
+    def test_preflight_untrusted_issuer_blocks(self):
+        outcome = authorize_action_before_execution(
+            self.plan, self.received, self.event, self.grant(),
+            trusted_issuer_keys={}, issuer_policy_scope=self.scope,
+            revoked_policy_refs=set(), revoked_issuer_keys=set())
+        self.assertEqual(("BLOCK", "UNTRUSTED_POLICY_ISSUER"),
+                         (outcome["decision"], outcome["code"]))
 
     def test_matching_signed_rejection_is_verified(self):
         self.assertEqual("VERIFIED_POLICY_GRANT",
@@ -113,7 +155,7 @@ class PolicyEvidenceTests(unittest.TestCase):
         denied = verify_event_policy_authorization(
             plan, received, event, grant,
             trusted_issuer_keys=self.keys, issuer_policy_scope=self.scope)
-        self.assertEqual("TRANSFORM_EVIDENCE_MISSING", denied["code"])
+        self.assertEqual("TRANSFORM_NOT_ALLOWED", denied["code"])
 
     def test_unsigned_declaration_remains_unverified(self):
         self.assertEqual("UNKNOWN",
