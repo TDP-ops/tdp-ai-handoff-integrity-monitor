@@ -136,7 +136,7 @@ def _receiver_report(args):
         raise ValueError("Output cannot be a symlink")
     with path.open("x", encoding="utf-8") as handle:
         json.dump(signed, handle, sort_keys=True, indent=2)
-        handle.write("\\n")
+        handle.write("\n")
     return {"status": "REPORT_SIGNED", "report_path": str(path),
             "local_status": signed["body"]["status"], "code": signed["body"]["code"]}
 
