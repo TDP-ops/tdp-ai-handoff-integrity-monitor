@@ -41,7 +41,8 @@ class PolicyEvidenceTests(unittest.TestCase):
             plan or self.plan, received or self.received, event or self.event,
             grant, trusted_issuer_keys=self.keys if keys is None else keys,
             issuer_policy_scope=self.scope if scope is None else scope,
-            seen_grant_ids=seen)
+            seen_grant_ids=seen, revoked_policy_refs=set(),
+            revoked_issuer_keys=set())
 
     def test_matching_signed_rejection_is_verified(self):
         self.assertEqual("VERIFIED_POLICY_GRANT",
@@ -68,6 +69,28 @@ class PolicyEvidenceTests(unittest.TestCase):
         self.assertEqual("POLICY_GRANT_REPLAY",
                          self.verify(grant, seen=seen)["code"])
 
+    def test_revoked_policy_and_key_are_blocked(self):
+        grant = self.grant()
+        expected = self.expected()
+        revoked_policy = verify_policy_grant(
+            grant, trusted_issuer_keys=self.keys,
+            issuer_policy_scope=self.scope, expected=expected,
+            revoked_policy_refs={"POLICY-UNTRUSTED"},
+            revoked_issuer_keys=set())
+        self.assertEqual(("ALERT", "POLICY_REVOKED"),
+                         (revoked_policy["status"], revoked_policy["code"]))
+        revoked_key = verify_policy_grant(
+            grant, trusted_issuer_keys=self.keys,
+            issuer_policy_scope=self.scope, expected=expected,
+            revoked_policy_refs=set(),
+            revoked_issuer_keys={("ISSUER-1", "KEY-1")})
+        self.assertEqual("POLICY_REVOKED", revoked_key["code"])
+        no_state = verify_policy_grant(
+            grant, trusted_issuer_keys=self.keys,
+            issuer_policy_scope=self.scope, expected=expected)
+        self.assertEqual(("UNKNOWN", "POLICY_REVOCATION_STATE_UNAVAILABLE"),
+                         (no_state["status"], no_state["code"]))
+
     def test_signed_modification_requires_allowed_transform(self):
         from test_lot4_adversarial_lifecycle import lifecycle_case
         plan, sent, received = lifecycle_case("declared_modification_untrusted")
@@ -83,7 +106,8 @@ class PolicyEvidenceTests(unittest.TestCase):
             event_type=event["event_type"], event_id=event["event_id"])
         ok = verify_event_policy_authorization(
             plan, received, event, grant,
-            trusted_issuer_keys=self.keys, issuer_policy_scope=self.scope)
+            trusted_issuer_keys=self.keys, issuer_policy_scope=self.scope,
+            revoked_policy_refs=set(), revoked_issuer_keys=set())
         self.assertEqual("VERIFIED_POLICY_GRANT", ok["status"])
         plan["contracts"][0]["allowed_transforms"] = []
         denied = verify_event_policy_authorization(
@@ -96,7 +120,9 @@ class PolicyEvidenceTests(unittest.TestCase):
                          verify_policy_grant(
                              self.grant(), trusted_issuer_keys=None,
                              issuer_policy_scope=self.scope,
-                             expected=self.expected())["status"])
+                             expected=self.expected(),
+                             revoked_policy_refs=set(),
+                             revoked_issuer_keys=set())["status"])
 
     def expected(self):
         return dict(
