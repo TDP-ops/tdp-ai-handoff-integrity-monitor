@@ -111,3 +111,57 @@ def verify_policy_grant(grant, *, trusted_issuer_keys, issuer_policy_scope,
             "policy_ref": body["policy_ref"],
             "event_type": body["event_type"],
             "artifact_id": body["artifact_id"]}
+
+
+def verify_event_policy_authorization(
+        plan, manifest, event, grant, *,
+        trusted_issuer_keys, issuer_policy_scope, seen_grant_ids=None):
+    """Bind signed policy grant to an actual declared handoff lifecycle event.
+
+    This is a policy-specific verified outcome, not global handoff PASS.
+    No plan, event or grant alone can authenticate the policy issuer.
+    """
+    if not all(isinstance(value, dict) for value in (plan, manifest, event)):
+        return {"status": "ALERT", "code": "INVALID_POLICY_CONTEXT"}
+    if manifest.get("run_id") != plan.get("run_id"):
+        return {"status": "ALERT", "code": "POLICY_RUN_MISMATCH"}
+    role = manifest.get("manifest_role")
+    owner = manifest.get("from_step") if role == "sent" else (
+        manifest.get("to_step") if role == "received" else None)
+    if owner is None or event.get("step_id") != owner:
+        return {"status": "ALERT", "code": "POLICY_EVENT_OWNER_MISMATCH"}
+    if event.get("authorized_by_policy") is False:
+        return {"status": "ALERT", "code": "POLICY_EVENT_EXPLICITLY_DENIED"}
+    if event not in manifest.get("lifecycle_events", []):
+        return {"status": "ALERT", "code": "POLICY_EVENT_NOT_IN_MANIFEST"}
+    contracts = [
+        contract for contract in plan.get("contracts", [])
+        if (contract.get("contract_id"), contract.get("version"),
+            contract.get("from_step"), contract.get("to_step")) == (
+            manifest.get("contract_id"), manifest.get("contract_version"),
+            manifest.get("from_step"), manifest.get("to_step"))]
+    if len(contracts) != 1:
+        return {"status": "ALERT", "code": "POLICY_CONTRACT_MISMATCH"}
+    if event.get("event_type") not in contracts[0].get("allowed_lifecycle_events", []):
+        return {"status": "ALERT", "code": "POLICY_EVENT_NOT_ALLOWED"}
+    if event.get("event_type") == "modified":
+        transform = event.get("transform_id")
+        if transform is None or transform not in contracts[0].get("allowed_transforms", []):
+            return {"status": "UNKNOWN", "code": "TRANSFORM_EVIDENCE_MISSING"}
+    expected = {
+        "policy_ref": event.get("policy_ref"),
+        "run_id": plan.get("run_id"),
+        "handoff_id": manifest.get("handoff_id"),
+        "contract_id": manifest.get("contract_id"),
+        "contract_version": manifest.get("contract_version"),
+        "step_id": event.get("step_id"),
+        "artifact_id": event.get("artifact_id"),
+        "event_type": event.get("event_type"),
+        "event_id": event.get("event_id"),
+    }
+    if any(not isinstance(value, str) or not value for value in expected.values()):
+        return {"status": "ALERT", "code": "INVALID_POLICY_CONTEXT"}
+    return verify_policy_grant(
+        grant, trusted_issuer_keys=trusted_issuer_keys,
+        issuer_policy_scope=issuer_policy_scope,
+        expected=expected, seen_grant_ids=seen_grant_ids)
