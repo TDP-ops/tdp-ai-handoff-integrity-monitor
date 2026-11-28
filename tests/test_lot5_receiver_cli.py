@@ -120,6 +120,32 @@ class ReceiverVerifierCliTests(unittest.TestCase):
         self.assertEqual("ALERT", replay["status"])
         self.assertEqual("receipt_replay_or_fork", replay["reason"])
 
+    def test_sign_reports_missing_receiver_file_without_creating_receipt(self):
+        self.initialize()
+        self.artifact.unlink()
+        outcome = self.cli(
+            "receiver-sign", "--private-key", self.private,
+            "--plan", self.docs["plan"], "--sent", self.docs["sent"],
+            "--received", self.docs["received"], "--artifact-id", "ART-001",
+            "--file", self.artifact, "--receiver-id", "B",
+            "--key-id", "KEY1", "--output", self.receipt, success=False)
+        self.assertEqual(("ALERT", "NOT_RECEIVED"),
+                         (outcome["status"], outcome["code"]))
+        self.assertFalse(self.receipt.exists())
+
+    def test_sign_reports_changed_receiver_file_without_creating_receipt(self):
+        self.initialize()
+        self.artifact.write_bytes(b"altered receiver bytes")
+        outcome = self.cli(
+            "receiver-sign", "--private-key", self.private,
+            "--plan", self.docs["plan"], "--sent", self.docs["sent"],
+            "--received", self.docs["received"], "--artifact-id", "ART-001",
+            "--file", self.artifact, "--receiver-id", "B",
+            "--key-id", "KEY1", "--output", self.receipt, success=False)
+        self.assertEqual("ALERT", outcome["status"])
+        self.assertIn(outcome["code"], ("INCOMPLETE", "INTEGRITY_MISMATCH"))
+        self.assertFalse(self.receipt.exists())
+
     def test_wrong_preapproved_pin_cannot_enroll(self):
         self.initialize()
         failure = self.enroll("0" * 64, success=False)
