@@ -157,8 +157,10 @@ def verify_event_policy_authorization(
         return {"status": "ALERT", "code": "POLICY_EVENT_NOT_ALLOWED"}
     if event.get("event_type") == "modified":
         transform = event.get("transform_id")
-        if transform is None or transform not in contracts[0].get("allowed_transforms", []):
+        if transform is None:
             return {"status": "UNKNOWN", "code": "TRANSFORM_EVIDENCE_MISSING"}
+        if transform not in contracts[0].get("allowed_transforms", []):
+            return {"status": "ALERT", "code": "TRANSFORM_NOT_ALLOWED"}
     expected = {
         "policy_ref": event.get("policy_ref"),
         "run_id": plan.get("run_id"),
@@ -178,3 +180,65 @@ def verify_event_policy_authorization(
         expected=expected, seen_grant_ids=seen_grant_ids,
         revoked_policy_refs=revoked_policy_refs,
         revoked_issuer_keys=revoked_issuer_keys)
+
+
+
+def authorize_action_before_execution(
+        plan, handoff, action, grant, *,
+        trusted_issuer_keys, issuer_policy_scope,
+        revoked_policy_refs=None, revoked_issuer_keys=None):
+    """Deterministic pre-execution gate: ALLOW or BLOCK, never global PASS.
+
+    The grant can be issued automatically by a separately authorized policy
+    service; the agent must never sign its own permission. Both issuer trust
+    and live revocation state must come from the verifier's control domain.
+    A BLOCK carries a precise cause even where evidence is unavailable.
+    """
+    if not all(isinstance(item, dict) for item in (plan, handoff, action)):
+        return {"decision": "BLOCK", "status": "ALERT", "code": "INVALID_POLICY_CONTEXT"}
+    if plan.get("run_id") != handoff.get("run_id"):
+        return {"decision": "BLOCK", "status": "ALERT", "code": "POLICY_RUN_MISMATCH"}
+    owner = handoff.get("to_step")
+    if owner is None or action.get("step_id") != owner:
+        return {"decision": "BLOCK", "status": "ALERT", "code": "POLICY_EVENT_OWNER_MISMATCH"}
+    if action.get("authorized_by_policy") is False:
+        return {"decision": "BLOCK", "status": "ALERT", "code": "POLICY_EVENT_EXPLICITLY_DENIED"}
+    matches = [contract for contract in plan.get("contracts", [])
+               if (contract.get("contract_id"), contract.get("version"),
+                   contract.get("from_step"), contract.get("to_step")) == (
+                   handoff.get("contract_id"), handoff.get("contract_version"),
+                   handoff.get("from_step"), handoff.get("to_step"))]
+    if len(matches) != 1:
+        return {"decision": "BLOCK", "status": "ALERT", "code": "POLICY_CONTRACT_MISMATCH"}
+    contract = matches[0]
+    operation = action.get("event_type")
+    if operation not in contract.get("allowed_lifecycle_events", []):
+        return {"decision": "BLOCK", "status": "ALERT", "code": "POLICY_EVENT_NOT_ALLOWED"}
+    if operation == "modified":
+        transform = action.get("transform_id")
+        if transform is None:
+            return {"decision": "BLOCK", "status": "UNKNOWN", "code": "TRANSFORM_EVIDENCE_MISSING"}
+        if transform not in contract.get("allowed_transforms", []):
+            return {"decision": "BLOCK", "status": "ALERT", "code": "TRANSFORM_NOT_ALLOWED"}
+    if operation in ("rejected", "retired") and not action.get("reason"):
+        return {"decision": "BLOCK", "status": "ALERT", "code": "POLICY_REASON_MISSING"}
+    expected = {
+        "policy_ref": action.get("policy_ref"),
+        "run_id": plan.get("run_id"),
+        "handoff_id": handoff.get("handoff_id"),
+        "contract_id": handoff.get("contract_id"),
+        "contract_version": handoff.get("contract_version"),
+        "step_id": owner,
+        "artifact_id": action.get("artifact_id"),
+        "event_type": operation,
+        "event_id": action.get("event_id"),
+    }
+    if any(not isinstance(value, str) or not value for value in expected.values()):
+        return {"decision": "BLOCK", "status": "ALERT", "code": "INVALID_POLICY_CONTEXT"}
+    outcome = verify_policy_grant(
+        grant, trusted_issuer_keys=trusted_issuer_keys,
+        issuer_policy_scope=issuer_policy_scope,
+        expected=expected, revoked_policy_refs=revoked_policy_refs,
+        revoked_issuer_keys=revoked_issuer_keys)
+    return dict(outcome, decision=(
+        "ALLOW" if outcome["status"] == "VERIFIED_POLICY_GRANT" else "BLOCK"))
