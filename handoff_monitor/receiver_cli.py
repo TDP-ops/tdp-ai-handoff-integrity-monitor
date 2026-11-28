@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .receiver_adapter import receive_and_sign
 from .receiver_check import check_receiver_file
+from .receiver_outcome import sign_receiver_outcome, verify_receiver_outcome
 from .receiver_registry import ReceiverTrustRegistry
 
 
@@ -115,6 +116,43 @@ def _receiver_sign(args):
             "receipt_id": signed["body"]["receipt_id"]}
 
 
+def _receiver_report(args):
+    # Output is signed by B; verification is separately performed by V.
+    key = _load_private(args.private_key)
+    expected = _json(args.expected)
+    required = ("run_id", "handoff_id", "artifact_id",
+                "expected_sha256", "expected_size")
+    if any(item not in expected for item in required):
+        raise ValueError("Missing report context")
+    signed = sign_receiver_outcome(
+        file_path=args.file,
+        expected_sha256=expected["expected_sha256"],
+        expected_size=expected["expected_size"],
+        private_key=key, receiver_id=args.receiver_id, key_id=args.key_id,
+        run_id=expected["run_id"], handoff_id=expected["handoff_id"],
+        artifact_id=expected["artifact_id"])
+    path = Path(args.output)
+    if path.is_symlink():
+        raise ValueError("Output cannot be a symlink")
+    with path.open("x", encoding="utf-8") as handle:
+        json.dump(signed, handle, sort_keys=True, indent=2)
+        handle.write("\\n")
+    return {"status": "REPORT_SIGNED", "report_path": str(path),
+            "local_status": signed["body"]["status"], "code": signed["body"]["code"]}
+
+
+def _verifier_check_report(args):
+    key = Path(args.public_key).read_bytes()
+    approved = args.approved_fingerprint
+    if hashlib.sha256(key).hexdigest() != approved:
+        return {"status": "ALERT", "reason": "public_key_fingerprint_mismatch"}
+    report = _json(args.report)
+    expected = _json(args.expected)
+    return verify_receiver_outcome(
+        report, trusted_public_keys={(args.receiver_id, args.key_id): key},
+        expected=dict(expected, receiver_id=args.receiver_id, key_id=args.key_id))
+
+
 def _verifier_enroll(args):
     key = Path(args.public_key).read_bytes()
     registry = ReceiverTrustRegistry(args.registry)
@@ -154,6 +192,15 @@ def build_parser():
     check.add_argument("--expected-sha256", required=True)
     check.add_argument("--expected-size", type=int)
 
+    report = sub.add_parser("receiver-report", help="Sign outcome even when B has no file")
+    for name in ("private-key", "expected", "file", "receiver-id", "key-id", "output"):
+        report.add_argument("--" + name, required=True)
+
+    inspect = sub.add_parser("verifier-check-report", help="Validate signed receiver outcome")
+    for name in ("report", "expected", "public-key", "approved-fingerprint",
+                 "receiver-id", "key-id"):
+        inspect.add_argument("--" + name, required=True)
+
     enroll = sub.add_parser("verifier-enroll", help="Enroll against independently approved pin")
     for name in ("registry", "public-key", "receiver-id", "key-id",
                  "approved-fingerprint"):
@@ -177,6 +224,10 @@ def main(argv=None):
             result = check_receiver_file(file_path=args.file,
                                          expected_sha256=args.expected_sha256,
                                          expected_size=args.expected_size)
+        elif args.command == "receiver-report":
+            result = _receiver_report(args)
+        elif args.command == "verifier-check-report":
+            result = _verifier_check_report(args)
         elif args.command == "verifier-enroll":
             result = _verifier_enroll(args)
         else:
@@ -188,7 +239,8 @@ def main(argv=None):
     print(json.dumps(result, sort_keys=True))
     return 0 if result.get("status") in (
         "RECEIVER_KEY_CREATED", "RECEIPT_SIGNED",
-        "PINNED_KEY_ENROLLED", "VERIFIED_SIGNATURE", "PASS_LOCAL") else 1
+        "PINNED_KEY_ENROLLED", "VERIFIED_SIGNATURE", "PASS_LOCAL",
+        "REPORT_SIGNED", "VERIFIED_LOCAL_RECEIPT") else 1
 
 
 if __name__ == "__main__":
