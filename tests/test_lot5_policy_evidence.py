@@ -1,0 +1,109 @@
+"""Synthetic policy-grant trust-boundary regression tests."""
+import copy
+import unittest
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
+
+from handoff_monitor.policy_evidence import (
+    sign_policy_grant, verify_policy_grant, verify_event_policy_authorization,
+)
+from test_lot4_adversarial_lifecycle import lifecycle_case
+
+
+class PolicyEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.private = Ed25519PrivateKey.generate()
+        self.public = self.private.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        self.plan, self.sent, self.received = lifecycle_case(
+            "declared_rejection_untrusted")
+        self.event = self.received["lifecycle_events"][0]
+        self.keys = {("ISSUER-1", "KEY-1"): self.public}
+        self.scope = {"ISSUER-1": {"POLICY-UNTRUSTED"}}
+
+    def grant(self, *, event_type=None, policy_ref=None, handoff_id=None):
+        return sign_policy_grant(
+            private_key=self.private, issuer_id="ISSUER-1", key_id="KEY-1",
+            policy_ref=policy_ref or self.event["policy_ref"],
+            run_id=self.plan["run_id"],
+            handoff_id=handoff_id or self.received["handoff_id"],
+            contract_id=self.received["contract_id"],
+            contract_version=self.received["contract_version"],
+            step_id=self.event["step_id"],
+            artifact_id=self.event["artifact_id"],
+            event_type=event_type or self.event["event_type"],
+            event_id=self.event["event_id"])
+
+    def verify(self, grant, *, plan=None, received=None, event=None,
+               keys=None, scope=None, seen=None):
+        return verify_event_policy_authorization(
+            plan or self.plan, received or self.received, event or self.event,
+            grant, trusted_issuer_keys=self.keys if keys is None else keys,
+            issuer_policy_scope=self.scope if scope is None else scope,
+            seen_grant_ids=seen)
+
+    def test_matching_signed_rejection_is_verified(self):
+        self.assertEqual("VERIFIED_POLICY_GRANT",
+                         self.verify(self.grant())["status"])
+
+    def test_unknown_issuer_and_unapproved_policy_rejected(self):
+        self.assertEqual("UNTRUSTED_POLICY_ISSUER",
+                         self.verify(self.grant(), keys={})["code"])
+        self.assertEqual("POLICY_ISSUER_NOT_AUTHORIZED",
+                         self.verify(self.grant(), scope={"ISSUER-1": set()})["code"])
+
+    def test_signature_tampering_rejected(self):
+        grant = self.grant()
+        grant["body"]["artifact_id"] = "ART-OTHER"
+        self.assertEqual("INVALID_POLICY_SIGNATURE", self.verify(grant)["code"])
+
+    def test_wrong_event_scope_and_replay_rejected(self):
+        self.assertEqual("POLICY_GRANT_SCOPE_MISMATCH",
+                         self.verify(self.grant(handoff_id="H-OTHER"))["code"])
+        seen = set()
+        grant = self.grant()
+        self.assertEqual("VERIFIED_POLICY_GRANT",
+                         self.verify(grant, seen=seen)["status"])
+        self.assertEqual("POLICY_GRANT_REPLAY",
+                         self.verify(grant, seen=seen)["code"])
+
+    def test_unsigned_declaration_remains_unverified(self):
+        self.assertEqual("UNKNOWN",
+                         verify_policy_grant(
+                             self.grant(), trusted_issuer_keys=None,
+                             issuer_policy_scope=self.scope,
+                             expected=self.expected())["status"])
+
+    def expected(self):
+        return dict(
+            policy_ref=self.event["policy_ref"],
+            run_id=self.plan["run_id"],
+            handoff_id=self.received["handoff_id"],
+            contract_id=self.received["contract_id"],
+            contract_version=self.received["contract_version"],
+            step_id=self.event["step_id"],
+            artifact_id=self.event["artifact_id"],
+            event_type=self.event["event_type"],
+            event_id=self.event["event_id"])
+
+    def test_wrong_owner_and_disallowed_action_rejected(self):
+        wrong = copy.deepcopy(self.event)
+        wrong["step_id"] = "A"
+        self.assertEqual("POLICY_EVENT_OWNER_MISMATCH",
+                         self.verify(self.grant(), event=wrong)["code"])
+        plan = copy.deepcopy(self.plan)
+        plan["contracts"][0]["allowed_lifecycle_events"].remove("rejected")
+        self.assertEqual("POLICY_EVENT_NOT_ALLOWED",
+                         self.verify(self.grant(), plan=plan)["code"])
+
+    def test_explicit_denial_cannot_be_overridden(self):
+        received = copy.deepcopy(self.received)
+        event = received["lifecycle_events"][0]
+        event["authorized_by_policy"] = False
+        self.assertEqual("POLICY_EVENT_EXPLICITLY_DENIED",
+                         self.verify(self.grant(), received=received, event=event)["code"])
+
+
+if __name__ == "__main__":
+    unittest.main()
