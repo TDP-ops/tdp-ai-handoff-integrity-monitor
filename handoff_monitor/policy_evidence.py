@@ -55,7 +55,8 @@ def sign_policy_grant(*, private_key, issuer_id, key_id, policy_ref,
 
 
 def verify_policy_grant(grant, *, trusted_issuer_keys, issuer_policy_scope,
-                        expected, seen_grant_ids=None):
+                        expected, seen_grant_ids=None, revoked_policy_refs=None,
+                        revoked_issuer_keys=None):
     """Verify against independently configured issuer identity, scope and event.
 
     trusted_issuer_keys maps (issuer_id, key_id) to raw 32-byte Ed25519 keys.
@@ -93,6 +94,15 @@ def verify_policy_grant(grant, *, trusted_issuer_keys, issuer_policy_scope,
     except (InvalidSignature, ValueError, TypeError):
         return {"status": "ALERT", "code": "INVALID_POLICY_SIGNATURE"}
 
+    # Revocation comes from verifier-owned active policy state, not the grant.
+    if revoked_policy_refs is None or revoked_issuer_keys is None:
+        return {"status": "UNKNOWN", "code": "POLICY_REVOCATION_STATE_UNAVAILABLE"}
+    if not isinstance(revoked_policy_refs, (set, frozenset)) or not isinstance(
+            revoked_issuer_keys, (set, frozenset)):
+        return {"status": "UNKNOWN", "code": "POLICY_REVOCATION_STATE_UNAVAILABLE"}
+    if body["policy_ref"] in revoked_policy_refs or (
+            body["issuer_id"], body["key_id"]) in revoked_issuer_keys:
+        return {"status": "ALERT", "code": "POLICY_REVOKED"}
     if (body["policy_ref"] not in issuer_policy_scope.get(body["issuer_id"], ())):
         return {"status": "ALERT", "code": "POLICY_ISSUER_NOT_AUTHORIZED"}
     if any(body[name] != value for name, value in expected.items()):
@@ -115,7 +125,8 @@ def verify_policy_grant(grant, *, trusted_issuer_keys, issuer_policy_scope,
 
 def verify_event_policy_authorization(
         plan, manifest, event, grant, *,
-        trusted_issuer_keys, issuer_policy_scope, seen_grant_ids=None):
+        trusted_issuer_keys, issuer_policy_scope, seen_grant_ids=None,
+        revoked_policy_refs=None, revoked_issuer_keys=None):
     """Bind signed policy grant to an actual declared handoff lifecycle event.
 
     This is a policy-specific verified outcome, not global handoff PASS.
@@ -164,4 +175,6 @@ def verify_event_policy_authorization(
     return verify_policy_grant(
         grant, trusted_issuer_keys=trusted_issuer_keys,
         issuer_policy_scope=issuer_policy_scope,
-        expected=expected, seen_grant_ids=seen_grant_ids)
+        expected=expected, seen_grant_ids=seen_grant_ids,
+        revoked_policy_refs=revoked_policy_refs,
+        revoked_issuer_keys=revoked_issuer_keys)
