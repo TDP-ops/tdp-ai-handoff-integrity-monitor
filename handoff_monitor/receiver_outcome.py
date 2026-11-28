@@ -5,11 +5,9 @@ remote identity attestation or proof of global delivery. A verifier must pin
 the receiver's public key and expected handoff context independently.
 """
 import base64
-import hashlib
 import json
 import re
 import secrets
-from pathlib import Path
 
 from .receiver_check import check_receiver_file
 
@@ -112,7 +110,7 @@ def verify_receiver_outcome(report, *, trusted_public_keys, expected,
                 "expected_sha256", "expected_size"}
     if not isinstance(expected, dict) or not required.issubset(expected):
         return {"status": "UNKNOWN", "reason": "expected_context_unavailable"}
-    if any(body.get(key) != value for key, value in expected.items()):
+    if any(key not in FIELDS or body.get(key) != value for key, value in expected.items()):
         return {"status": "ALERT", "reason": "context_mismatch"}
     if not isinstance(trusted_public_keys, dict):
         return {"status": "UNKNOWN", "reason": "trust_registry_unavailable"}
