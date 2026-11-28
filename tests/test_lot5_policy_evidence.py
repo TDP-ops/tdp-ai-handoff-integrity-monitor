@@ -68,6 +68,29 @@ class PolicyEvidenceTests(unittest.TestCase):
         self.assertEqual("POLICY_GRANT_REPLAY",
                          self.verify(grant, seen=seen)["code"])
 
+    def test_signed_modification_requires_allowed_transform(self):
+        from test_lot4_adversarial_lifecycle import lifecycle_case
+        plan, sent, received = lifecycle_case("declared_modification_untrusted")
+        event = received["lifecycle_events"][0]
+        event["transform_id"] = "TRANSFORM-APPROVED"
+        plan["contracts"][0]["allowed_transforms"] = ["TRANSFORM-APPROVED"]
+        grant = sign_policy_grant(
+            private_key=self.private, issuer_id="ISSUER-1", key_id="KEY-1",
+            policy_ref=event["policy_ref"], run_id=plan["run_id"],
+            handoff_id=received["handoff_id"], contract_id=received["contract_id"],
+            contract_version=received["contract_version"],
+            step_id=event["step_id"], artifact_id=event["artifact_id"],
+            event_type=event["event_type"], event_id=event["event_id"])
+        ok = verify_event_policy_authorization(
+            plan, received, event, grant,
+            trusted_issuer_keys=self.keys, issuer_policy_scope=self.scope)
+        self.assertEqual("VERIFIED_POLICY_GRANT", ok["status"])
+        plan["contracts"][0]["allowed_transforms"] = []
+        denied = verify_event_policy_authorization(
+            plan, received, event, grant,
+            trusted_issuer_keys=self.keys, issuer_policy_scope=self.scope)
+        self.assertEqual("TRANSFORM_EVIDENCE_MISSING", denied["code"])
+
     def test_unsigned_declaration_remains_unverified(self):
         self.assertEqual("UNKNOWN",
                          verify_policy_grant(
