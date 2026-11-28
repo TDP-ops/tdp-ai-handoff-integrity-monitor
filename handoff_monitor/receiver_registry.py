@@ -12,6 +12,7 @@ import sqlite3
 from pathlib import Path
 
 from .receiver_evidence import verify_receiver_receipt
+from .receiver_outcome import verify_receiver_outcome
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS trusted_keys (
@@ -31,6 +32,13 @@ CREATE TABLE IF NOT EXISTS accepted_receipts (
  attempt_number INTEGER NOT NULL,
  content_sha256 TEXT NOT NULL,
  UNIQUE(receiver_id, run_id, handoff_id, artifact_id, attempt_number)
+);
+CREATE TABLE IF NOT EXISTS accepted_outcomes (
+ report_id TEXT PRIMARY KEY,
+ receiver_id TEXT NOT NULL,
+ run_id TEXT NOT NULL,
+ handoff_id TEXT NOT NULL,
+ artifact_id TEXT NOT NULL
 );
 """
 
@@ -194,6 +202,68 @@ class ReceiverTrustRegistry:
                         return {"status": "ALERT", "reason": "receipt_replay_or_fork"}
                     conn.commit()
                     return result
+                except BaseException:
+                    conn.rollback()
+                    raise
+        except (sqlite3.DatabaseError, OSError, ValueError, TypeError):
+            return {"status": "UNKNOWN", "reason": "registry_unavailable"}
+
+    def verify_outcome_and_record(self, report, *, expected):
+        """Verify and atomically record signed receiver result, including failures.
+
+        Requires a trusted, verifier-enrolled key and independently established
+        expected context. A replay cannot pass after verifier restart.
+        """
+        if not isinstance(report, dict) or not isinstance(report.get("body"), dict):
+            return {"status": "ALERT", "reason": "malformed_report"}
+        body = report["body"]
+        if not isinstance(expected, dict) or not {
+                "receiver_id", "run_id", "handoff_id", "artifact_id",
+                "expected_sha256", "expected_size"}.issubset(expected):
+            return {"status": "UNKNOWN", "reason": "expected_context_unavailable"}
+        try:
+            with self._connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    key = conn.execute(
+                        "SELECT public_key, revoked FROM trusted_keys "
+                        "WHERE receiver_id=? AND key_id=?",
+                        (body.get("receiver_id"), body.get("key_id"))).fetchone()
+                    if key is None:
+                        conn.rollback()
+                        return {"status": "UNKNOWN", "reason": "untrusted_receiver_key"}
+                    if key[1]:
+                        conn.rollback()
+                        return {"status": "ALERT", "reason": "revoked_receiver_key"}
+                    outcome = verify_receiver_outcome(
+                        report, trusted_public_keys={
+                            (body["receiver_id"], body["key_id"]): key[0]},
+                        expected=expected)
+                    # Only an authenticated report can enter replay history.
+                    if outcome.get("reason") in (
+                            "invalid_signature", "malformed_report",
+                            "context_mismatch", "expected_context_unavailable"):
+                        conn.rollback()
+                        return outcome
+                    if outcome["status"] not in (
+                            "VERIFIED_LOCAL_RECEIPT", "ALERT", "UNKNOWN"):
+                        conn.rollback()
+                        return {"status": "UNKNOWN", "reason": "unsupported_outcome"}
+                    if outcome.get("code") is None:
+                        conn.rollback()
+                        return outcome
+                    try:
+                        conn.execute(
+                            "INSERT INTO accepted_outcomes "
+                            "(report_id,receiver_id,run_id,handoff_id,artifact_id) "
+                            "VALUES(?,?,?,?,?)",
+                            (body["report_id"], body["receiver_id"], body["run_id"],
+                             body["handoff_id"], body["artifact_id"]))
+                    except sqlite3.IntegrityError:
+                        conn.rollback()
+                        return {"status": "ALERT", "reason": "report_replay"}
+                    conn.commit()
+                    return outcome
                 except BaseException:
                     conn.rollback()
                     raise
