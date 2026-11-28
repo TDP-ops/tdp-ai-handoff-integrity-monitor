@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from .receiver_adapter import receive_and_sign
+from .receiver_check import check_receiver_file
 from .receiver_registry import ReceiverTrustRegistry
 
 
@@ -132,6 +133,11 @@ def build_parser():
                  "file", "receiver-id", "key-id", "output"):
         sign.add_argument("--" + name, required=True)
 
+    check = sub.add_parser("receiver-check", help="Check local received artifact and report reason codes")
+    check.add_argument("--file", required=True)
+    check.add_argument("--expected-sha256", required=True)
+    check.add_argument("--expected-size", type=int)
+
     enroll = sub.add_parser("verifier-enroll", help="Enroll against independently approved pin")
     for name in ("registry", "public-key", "receiver-id", "key-id",
                  "approved-fingerprint"):
@@ -151,6 +157,10 @@ def main(argv=None):
             result = _init_receiver(args.private_key, args.public_key)
         elif args.command == "receiver-sign":
             result = _receiver_sign(args)
+        elif args.command == "receiver-check":
+            result = check_receiver_file(file_path=args.file,
+                                         expected_sha256=args.expected_sha256,
+                                         expected_size=args.expected_size)
         elif args.command == "verifier-enroll":
             result = _verifier_enroll(args)
         else:
@@ -162,7 +172,7 @@ def main(argv=None):
     print(json.dumps(result, sort_keys=True))
     return 0 if result.get("status") in (
         "RECEIVER_KEY_CREATED", "RECEIPT_SIGNED",
-        "PINNED_KEY_ENROLLED", "VERIFIED_SIGNATURE") else 1
+        "PINNED_KEY_ENROLLED", "VERIFIED_SIGNATURE", "PASS_LOCAL") else 1
 
 
 if __name__ == "__main__":
