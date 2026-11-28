@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .receiver_adapter import receive_and_sign
 from .receiver_check import check_receiver_file
-from .receiver_outcome import sign_receiver_outcome, verify_receiver_outcome
+from .receiver_outcome import sign_receiver_outcome
 from .receiver_registry import ReceiverTrustRegistry
 
 
@@ -142,15 +142,12 @@ def _receiver_report(args):
 
 
 def _verifier_check_report(args):
-    key = Path(args.public_key).read_bytes()
-    approved = args.approved_fingerprint
-    if hashlib.sha256(key).hexdigest() != approved:
-        return {"status": "ALERT", "reason": "public_key_fingerprint_mismatch"}
-    report = _json(args.report)
+    # Verifier-owned persisted registry; never trust a key sent with report.
+    registry = ReceiverTrustRegistry(args.registry)
     expected = _json(args.expected)
-    return verify_receiver_outcome(
-        report, trusted_public_keys={(args.receiver_id, args.key_id): key},
-        expected=dict(expected, receiver_id=args.receiver_id, key_id=args.key_id))
+    return registry.verify_outcome_and_record(
+        _json(args.report), expected=dict(
+            expected, receiver_id=args.receiver_id, key_id=args.key_id))
 
 
 def _verifier_enroll(args):
@@ -197,8 +194,7 @@ def build_parser():
         report.add_argument("--" + name, required=True)
 
     inspect = sub.add_parser("verifier-check-report", help="Validate signed receiver outcome")
-    for name in ("report", "expected", "public-key", "approved-fingerprint",
-                 "receiver-id", "key-id"):
+    for name in ("report", "expected", "registry", "receiver-id", "key-id"):
         inspect.add_argument("--" + name, required=True)
 
     enroll = sub.add_parser("verifier-enroll", help="Enroll against independently approved pin")
