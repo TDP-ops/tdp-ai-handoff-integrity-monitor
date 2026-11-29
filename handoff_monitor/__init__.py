@@ -14,6 +14,12 @@ def compare_handoff_validated(plan, sent, received, **kwargs):
     return validated(plan, sent, received, **kwargs)
 
 
+def compare_handoff_with_summary_validated(plan, sent, received, *, summary_review, **kwargs):
+    """Schema-first local handoff comparison with scoped summary findings."""
+    from .validation import compare_handoff_with_summary_validated as validated
+    return validated(plan, sent, received, summary_review=summary_review, **kwargs)
+
+
 def compare_journey_validated(plan, handoffs, *, file_evidence=None):
     """Schema-first linear journey comparison (requires jsonschema)."""
     from .validation import compare_journey_validated as validated
@@ -21,6 +27,7 @@ def compare_journey_validated(plan, handoffs, *, file_evidence=None):
 
 
 __all__ = [
-    "compare_handoff_validated", "compare_journey_validated",
+    "compare_handoff_validated", "compare_handoff_with_summary_validated",
+    "compare_journey_validated",
     "compare_handoff", "compare_journey", "digest_file",
 ]
