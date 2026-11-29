@@ -7,7 +7,7 @@ from .core import observe_file
 from .validation import compare_handoff_validated
 
 
-def compare_handoff_with_custody(
+def _compare_handoff_with_receipts(
         plan, sent, received, *, sender_files=None, receiver_files=None,
         registry=None, receipts=None, expected_receiver_id=None,
         reference_files=None, history=None, policy_grants=None):
@@ -123,3 +123,120 @@ def compare_handoff_with_custody(
         "custody_status": custody_status, "receipt_results": results,
         "local_result": local,
     }
+
+
+
+def compare_handoff_with_custody(
+        plan, sent, received, *, sender_files=None, receiver_files=None,
+        registry=None, receipts=None, outcome_reports=None,
+        expected_receiver_id=None, reference_files=None,
+        history=None, policy_grants=None):
+    """Combine the existing receipt check with signed receiver outcomes.
+
+    A signed NOT_RECEIVED/INCOMPLETE/INTEGRITY_MISMATCH is an explicit
+    receiver-local ALERT, not proof of the precise transport failure location.
+    Missing receiver response is UNKNOWN, never fabricated NOT_RECEIVED.
+    Positive outcomes confirm signed local inspection, not remote custody.
+    """
+    base = _compare_handoff_with_receipts(
+        plan, sent, received, sender_files=sender_files,
+        receiver_files=receiver_files, registry=registry,
+        receipts=receipts, expected_receiver_id=expected_receiver_id,
+        reference_files=reference_files, history=history,
+        policy_grants=policy_grants)
+    if outcome_reports is None:
+        return base
+    base["outcome_results"] = {}
+    base["receiver_status"] = "UNKNOWN"
+    if not isinstance(outcome_reports, dict):
+        base["verdict"] = "ALERT"
+        base["receiver_status"] = "INVALID_OUTCOME_REPORTS"
+        return base
+    # Never make independently signed reports legitimize invalid manifests.
+    if any(f.get("code") == "INVALID_MANIFEST"
+           for f in base["local_result"].get("findings", [])):
+        base["receiver_status"] = "NOT_EVALUATED_INVALID_MANIFEST"
+        return base
+    if (registry is None
+            or not callable(getattr(registry, "verify_outcome_and_record", None))
+            or not isinstance(sender_files, dict)
+            or not isinstance(expected_receiver_id, str)
+            or not expected_receiver_id):
+        base["receiver_status"] = "OUTCOME_VERIFIER_UNAVAILABLE"
+        return base
+
+    contracts = [
+        c for c in plan.get("contracts", [])
+        if (c.get("contract_id"), c.get("version"),
+            c.get("from_step"), c.get("to_step")) == (
+                sent.get("contract_id"), sent.get("contract_version"),
+                sent.get("from_step"), sent.get("to_step"))]
+    if len(contracts) != 1:
+        base["verdict"] = "ALERT"
+        base["receiver_status"] = "CONTRACT_MISMATCH"
+        return base
+    required_ids = set(contracts[0].get("required_artifact_ids", []))
+    sent_artifacts = {
+        a["artifact_id"]: a for a in sent["artifacts"]
+    }
+    required_ids.update(a["artifact_id"] for a in sent["artifacts"]
+                        if a["required"])
+    required_ids.update(a["artifact_id"] for a in received["artifacts"]
+                        if a["required"])
+    # Enforce independent expected identity and one evidence type per item.
+    if (set(outcome_reports) - set(sent_artifacts)
+            or set(outcome_reports) & set(receipts or {})):
+        base["verdict"] = "ALERT"
+        base["receiver_status"] = "OUTCOME_EVIDENCE_CONFLICT"
+        return base
+
+    for aid in sorted(required_ids):
+        report = outcome_reports.get(aid)
+        if report is None:
+            base["outcome_results"][aid] = {
+                "status": "UNKNOWN", "code": "RECEIVER_REPORT_MISSING",
+                "reason": "No signed report received from the recipient"}
+            continue
+        path = sender_files.get(aid)
+        if path is None or aid not in sent_artifacts:
+            base["outcome_results"][aid] = {
+                "status": "UNKNOWN", "code": "EXPECTED_SENDER_BYTES_UNAVAILABLE"}
+            continue
+        try:
+            sha, size = observe_file(path)
+        except (OSError, ValueError, TypeError):
+            base["outcome_results"][aid] = {
+                "status": "UNKNOWN", "code": "EXPECTED_SENDER_BYTES_UNAVAILABLE"}
+            continue
+        sender_artifact = sent_artifacts[aid]
+        if (sender_artifact.get("content_sha256") != sha
+                or sender_artifact.get("size_bytes") not in (None, size)):
+            base["outcome_results"][aid] = {
+                "status": "ALERT", "code": "SENDER_MANIFEST_MISMATCH"}
+            continue
+        expected = {
+            "receiver_id": expected_receiver_id,
+            "run_id": sent["run_id"], "handoff_id": sent["handoff_id"],
+            "artifact_id": aid, "expected_sha256": sha,
+            "expected_size": size,
+        }
+        base["outcome_results"][aid] = registry.verify_outcome_and_record(
+            report, expected=expected)
+
+    statuses = [r["status"] for r in base["outcome_results"].values()]
+    failures = {
+        aid: r["code"] for aid, r in base["outcome_results"].items()
+        if r["status"] == "ALERT" and r.get("code")
+    }
+    base["receiver_failure_codes"] = failures
+    if "ALERT" in statuses:
+        base["receiver_status"] = "ALERT"
+        base["verdict"] = "ALERT"
+    elif (required_ids
+          and len(statuses) == len(required_ids)
+          and all(x == "VERIFIED_LOCAL_RECEIPT" for x in statuses)):
+        base["receiver_status"] = "VERIFIED_LOCAL_RECEIPTS"
+        # An observed local file is not an authenticated remote delivery.
+    else:
+        base["receiver_status"] = "UNKNOWN"
+    return base
