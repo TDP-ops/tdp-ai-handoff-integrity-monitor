@@ -6,13 +6,14 @@ per event and never substitutes a policy signature for proof of execution.
 """
 from .validation import compare_handoff_validated
 from .policy_evidence import verify_event_policy_authorization
+from .transform_integrity import check_text_transformation
 
 
 def compare_handoff_with_policy_validated(
         plan, sent, received, *, policy_approvals=None,
         trusted_issuer_keys=None, issuer_policy_scope=None,
         revoked_policy_refs=None, revoked_issuer_keys=None,
-        **kwargs):
+        transform_reviews=None, **kwargs):
     """Verify policy approvals for each declared lifecycle event.
 
     policy_approvals maps (manifest_role, event_id) to signed policy grants.
@@ -20,7 +21,8 @@ def compare_handoff_with_policy_validated(
     administered. Without proof, no false authorization or global PASS.
     """
     base = compare_handoff_validated(plan, sent, received, **kwargs)
-    output = dict(base, policy_status="UNKNOWN", policy_results={})
+    output = dict(base, policy_status="UNKNOWN", policy_results={},
+                  transform_results={})
     if not isinstance(policy_approvals, dict):
         output["policy_status"] = "POLICY_EVIDENCE_MISSING"
         return output
@@ -63,4 +65,51 @@ def compare_handoff_with_policy_validated(
         # This verifies authorization, not transformation quality or receipt.
     else:
         output["policy_status"] = "UNKNOWN"
+    # Optional evidence-bound before/after review on modified events.
+    # A signed authorization allows the operation; it does not certify output.
+    if transform_reviews is not None:
+        if not isinstance(transform_reviews, dict):
+            output["verdict"] = "ALERT"
+            output["transform_status"] = "INVALID_TRANSFORM_REVIEWS"
+            return output
+        modified = {
+            (role, event["event_id"]): event
+            for role, manifest in (("sent", sent), ("received", received))
+            for event in manifest.get("lifecycle_events", [])
+            if event.get("event_type") == "modified"
+        }
+        if set(transform_reviews) - set(modified):
+            output["verdict"] = "ALERT"
+            output["transform_status"] = "UNEXPECTED_TRANSFORM_REVIEW"
+            return output
+        for identity, event in modified.items():
+            name = identity[0] + ":" + identity[1]
+            policy = output["policy_results"].get(name, {"status": "UNKNOWN"})
+            review = transform_reviews.get(identity)
+            if review is None:
+                output["transform_results"][name] = {
+                    "status": "UNKNOWN", "code": "TRANSFORM_EVIDENCE_MISSING"}
+            elif not isinstance(review, dict):
+                output["transform_results"][name] = {
+                    "status": "ALERT", "code": "INVALID_TRANSFORM_REVIEW"}
+            elif policy.get("status") != "VERIFIED_POLICY_GRANT":
+                output["transform_results"][name] = {
+                    "status": "UNKNOWN", "code": "TRANSFORM_AUTHORIZATION_UNVERIFIED"}
+            else:
+                try:
+                    output["transform_results"][name] = check_text_transformation(
+                        authorized=policy, **review)
+                except (TypeError, ValueError):
+                    output["transform_results"][name] = {
+                        "status": "ALERT", "code": "INVALID_TRANSFORM_REVIEW"}
+        if any(x["status"] == "ALERT"
+               for x in output["transform_results"].values()):
+            output["transform_status"] = "ALERT"
+            output["verdict"] = "ALERT"
+        elif output["transform_results"] and all(
+                x["status"] == "PASS_SCOPED"
+                for x in output["transform_results"].values()):
+            output["transform_status"] = "PASS_SCOPED"
+        else:
+            output["transform_status"] = "UNKNOWN"
     return output
