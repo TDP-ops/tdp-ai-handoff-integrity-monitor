@@ -59,6 +59,9 @@ def review_structural_removals(
         return {"status": "UNKNOWN", "code": "ADDED_COLUMNS_REQUIRE_SEPARATE_REVIEW",
                 "added": sorted(added)}
     if not removed:
+        if change_log:
+            return {"status": "ALERT", "code": "REMOVAL_LOG_DISAGREES_WITH_FILE",
+                    "removed": []}
         return {"status": "PASS_SCOPED", "code": "NO_COLUMNS_REMOVED",
                 "removed": []}
     records = {}
