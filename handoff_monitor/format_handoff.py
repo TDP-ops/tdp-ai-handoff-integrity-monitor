@@ -48,6 +48,30 @@ def compare_handoff_with_format_health(plan, sent, received, *,
         result["format_status"] = "PASS_SCOPED"
     else:
         result["format_status"] = "UNKNOWN"
+    # Describe observed defect location without attributing causality to
+    # transport. Identical damage at both ends is a pre-existing observation;
+    # a receiver-only defect is new in B's observed bytes, not proof of where
+    # it was introduced.
+    result["media_defect_observations"] = {}
+    for aid in sorted({
+        a["artifact_id"] for event in (sent, received)
+        for a in event.get("artifacts", [])
+        if a.get("kind") in ("image", "audio")
+    }):
+        sender_check = result["format_results"].get("sender:" + aid)
+        receiver_check = result["format_results"].get("receiver:" + aid)
+        if not sender_check or not receiver_check:
+            continue
+        left, right = sender_check["status"], receiver_check["status"]
+        if left == "ALERT" and right == "ALERT":
+            scope = "DEFECT_OBSERVED_AT_BOTH_ENDPOINTS"
+        elif left == "PASS_SCOPED" and right == "ALERT":
+            scope = "DEFECT_OBSERVED_ONLY_AT_RECEIVER"
+        elif left == "ALERT" and right == "PASS_SCOPED":
+            scope = "DEFECT_OBSERVED_ONLY_AT_SENDER"
+        else:
+            scope = "DEFECT_ORIGIN_NOT_DETERMINABLE"
+        result["media_defect_observations"][aid] = scope
     # Only verified observed XLSX bytes are compared; an explicit check can
     # report formula corruption without recalculating workbook expressions.
     xlsx_ids = sorted({
