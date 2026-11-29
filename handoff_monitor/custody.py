@@ -152,6 +152,10 @@ def compare_handoff_with_custody(
         base["verdict"] = "ALERT"
         base["receiver_status"] = "INVALID_OUTCOME_REPORTS"
         return base
+    # Preserve an existing local ALERT without attributing it to receiver B.
+    if base["local_verdict"] == "ALERT":
+        base["receiver_status"] = "NOT_EVALUATED_LOCAL_ALERT"
+        return base
     # Never make independently signed reports legitimize invalid manifests.
     if any(f.get("code") == "INVALID_MANIFEST"
            for f in base["local_result"].get("findings", [])):
@@ -220,8 +224,9 @@ def compare_handoff_with_custody(
             "artifact_id": aid, "expected_sha256": sha,
             "expected_size": size,
         }
-        base["outcome_results"][aid] = registry.verify_outcome_and_record(
+        observed = registry.verify_outcome_and_record(
             report, expected=expected)
+        base["outcome_results"][aid] = dict(observed, stage="receiver_observation")
 
     statuses = [r["status"] for r in base["outcome_results"].values()]
     failures = {
