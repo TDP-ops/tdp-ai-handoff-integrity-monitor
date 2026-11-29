@@ -102,12 +102,15 @@ class DocxTableTests(unittest.TestCase):
         self.assertEqual("DOCX_TABLE_STRUCTURE_UNOBSERVABLE", self.check()["code"])
 
 
-class DocxTablePolicyIntegrationTests(IntegratedStructuralChangeTests):
-    # Explicitly do not inherit the structural-change tests: they are already
-    # run by their own class and not related to table integrity.
-    __test__ = False
-
+class DocxTablePolicyIntegrationTests(unittest.TestCase):
     def test_signed_grant_approved_table_edit(self):
+        fixture = IntegratedStructuralChangeTests(methodName="test_signed_policy_and_approved_removal")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.plan, self.sent, self.received = fixture.plan, fixture.sent, fixture.received
+        self.source, self.result = fixture.source, fixture.result
+        self.identity, self.grant = fixture.identity, fixture.grant
+        self.keys = fixture.keys
         self.source.write_bytes(table_document([["id", "amount"], ["1", "25"]]))
         self.result.write_bytes(table_document([["id", "amount"], ["1", "26"]]))
         cell = "table:0/row:1/cell:1"
