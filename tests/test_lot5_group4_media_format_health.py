@@ -87,6 +87,8 @@ class MediaFormatTests(unittest.TestCase):
         self.assertEqual("ALERT", result["verdict"])
         self.assertEqual("PNG_CRC_INVALID", result["format_results"]["sender:ART-001"]["code"])
         self.assertEqual("PNG_CRC_INVALID", result["format_results"]["receiver:ART-001"]["code"])
+        self.assertEqual("DEFECT_OBSERVED_AT_BOTH_ENDPOINTS",
+                         result["media_defect_observations"]["ART-001"])
 
     def test_truncation_discovered_only_at_receiver(self):
         original = self._wav()
@@ -94,6 +96,8 @@ class MediaFormatTests(unittest.TestCase):
         self.assertEqual("ALERT", result["verdict"])
         self.assertEqual("PASS_SCOPED", result["format_results"]["sender:ART-001"]["status"])
         self.assertEqual("WAV_TRUNCATED_DATA", result["format_results"]["receiver:ART-001"]["code"])
+        self.assertEqual("DEFECT_OBSERVED_ONLY_AT_RECEIVER",
+                         result["media_defect_observations"]["ART-001"])
 
     def _handoff(self, sender, *, kind, receiver=None):
         plan, sent, received = (
