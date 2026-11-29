@@ -62,3 +62,32 @@ Le test `tests/test_lot5_receiver_cli.py` lance chaque opération dans un sous-p
 4. Validate adversarial tests for forged receipts, swapped keys, mismatch between measured bytes and manifests, replay, ambiguous retries, expired/revoked authorization and missing evidence. Review the lot 5 Exit Gate with execution evidence.
 
 **Exit Gate: OPEN.** Do not claim actual authenticated end-to-end delivery until the independent recipient adapter and trust registry have been exercised.
+
+
+### Tranche 6 — rapports signés de réception raccordés au verdict custody (29 novembre 2026)
+
+`compare_handoff_with_custody(..., outcome_reports={artifact_id: signed_report})`
+accepte maintenant, de façon facultative, les rapports signés par le récepteur B.
+Les sorties explicites sont `outcome_results`, `receiver_status`, et
+`receiver_failure_codes`. La vérification se fait dans le registre du
+vérificateur contre le SHA-256/taille des octets observés côté A et l'identité
+B épinglée par le vérificateur.
+
+- Un rapport B vérifié `NOT_RECEIVED`, `INCOMPLETE` ou
+  `INTEGRITY_MISMATCH` provoque `ALERT`, avec code et
+  `stage=receiver_observation`. L'observation indique **où l'échec a été
+  constaté**, et **non** automatiquement sa cause réseau exacte.
+- Un rapport signé de contenu conforme produit `VERIFIED_LOCAL_RECEIPTS`
+  sur le volet récepteur, mais ne devient pas un `PASS` mondial de custody
+  tant que l'exécution distante et les clés indépendantes ne sont pas prouvées.
+- Aucun rapport, ou identité/clé non authentifiée : `UNKNOWN`, jamais
+  une affirmation inventée de non-réception.
+- Rapports et reçus contradictoires, contexte falsifié, signature erronée ou
+  rapport rejoué sont rejetés/alertés sans masquer les alarmes existantes.
+  L'ancienne API sans `outcome_reports` garde son comportement.
+
+Tests synthétiques :
+`tests/test_lot5_custody_signed_outcomes.py`. **Résultat CI du commit
+actuel à confirmer** ; ces tests ne démontrent pas une livraison sur le
+réseau réel ou des frontières d'administration indépendantes.
+
