@@ -12,6 +12,8 @@ from handoff_monitor.policy_handoff import compare_handoff_with_policy_validated
 from handoff_monitor.policy_evidence import sign_policy_grant
 from test_lot4_transform_policy import single_case
 from test_lot4_xlsx_columns import build_header_workbook
+from test_lot4_pdf_page_hash import make_pdf_stream
+from handoff_monitor.pdf_structure import pdf_page_hash
 
 
 class StructuralChangeTests(unittest.TestCase):
@@ -68,10 +70,34 @@ class StructuralChangeTests(unittest.TestCase):
         self.b.write_bytes(b"record_id,\xff\n")
         self.assertEqual("STRUCTURE_NOT_OBSERVABLE", self.review()["code"])
 
-    def test_pdf_page_count_not_misused_as_identity(self):
-        r = self.review(kind="pdf")
-        self.assertEqual(("UNKNOWN", "REMOVAL_EXTRACTOR_UNSUPPORTED"),
+    def test_pdf_page_removal_with_content_identity_and_reason(self):
+        page1, page2 = b"0 0 m 1 1 l S", b"10 10 m 20 20 l S"
+        self.a.write_bytes(make_pdf_stream([page1, page2], pages=2))
+        self.b.write_bytes(make_pdf_stream([page1], pages=1))
+        page_id = "pdf-page-sha256:" + pdf_page_hash(self.a, 1)
+        r = self.review(kind="pdf", change_log=[
+            {"item": page_id, "reason": "Requested removal of page 2"}
+        ], allowed_removed={page_id})
+        self.assertEqual(("PASS_SCOPED", "AUTHORIZED_REMOVALS_EXPLAINED"),
                          (r["status"], r["code"]))
+
+    def test_unapproved_pdf_page_removal_alerts(self):
+        page1, page2 = b"0 0 m 1 1 l S", b"10 10 m 20 20 l S"
+        self.a.write_bytes(make_pdf_stream([page1, page2], pages=2))
+        self.b.write_bytes(make_pdf_stream([page1], pages=1))
+        page_id = "pdf-page-sha256:" + pdf_page_hash(self.a, 1)
+        r = self.review(kind="pdf", change_log=[
+            {"item": page_id, "reason": "Request without approval"}
+        ], allowed_removed=set())
+        self.assertEqual(("ALERT", "REMOVAL_NOT_PERMITTED"),
+                         (r["status"], r["code"]))
+
+    def test_unsupported_filtered_pdf_abstains(self):
+        pages = [b"0 0 m 1 1 l S", b"10 10 m 20 20 l S"]
+        self.a.write_bytes(make_pdf_stream(pages, filtered=True))
+        self.b.write_bytes(make_pdf_stream(pages[:1], pages=1, filtered=True))
+        self.assertEqual("STRUCTURE_NOT_OBSERVABLE",
+                         self.review(kind="pdf")["code"])
 
     def test_xlsx_header_removal(self):
         self.a.write_bytes(build_header_workbook("xlsx_columns_present"))
