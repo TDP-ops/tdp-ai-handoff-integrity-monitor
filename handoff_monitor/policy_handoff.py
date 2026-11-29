@@ -7,13 +7,14 @@ per event and never substitutes a policy signature for proof of execution.
 from .validation import compare_handoff_validated
 from .policy_evidence import verify_event_policy_authorization
 from .transform_integrity import check_text_transformation
+from .structural_changes import review_structural_removals
 
 
 def compare_handoff_with_policy_validated(
         plan, sent, received, *, policy_approvals=None,
         trusted_issuer_keys=None, issuer_policy_scope=None,
         revoked_policy_refs=None, revoked_issuer_keys=None,
-        transform_reviews=None, **kwargs):
+        transform_reviews=None, structural_reviews=None, **kwargs):
     """Verify policy approvals for each declared lifecycle event.
 
     policy_approvals maps (manifest_role, event_id) to signed policy grants.
@@ -22,7 +23,7 @@ def compare_handoff_with_policy_validated(
     """
     base = compare_handoff_validated(plan, sent, received, **kwargs)
     output = dict(base, policy_status="UNKNOWN", policy_results={},
-                  transform_results={})
+                  transform_results={}, structural_results={})
     if not isinstance(policy_approvals, dict):
         output["policy_status"] = "POLICY_EVIDENCE_MISSING"
         return output
@@ -112,4 +113,47 @@ def compare_handoff_with_policy_validated(
             output["transform_status"] = "PASS_SCOPED"
         else:
             output["transform_status"] = "UNKNOWN"
+    # Structural removals share the already-verified signed authorization.
+    # approved item scope is separately supplied by the verifier, not B.
+    if structural_reviews is not None:
+        if not isinstance(structural_reviews, dict):
+            output["verdict"] = "ALERT"
+            output["structural_status"] = "INVALID_STRUCTURAL_REVIEWS"
+            return output
+        modified_ids = {
+            (role, event["event_id"])
+            for role, manifest in (("sent", sent), ("received", received))
+            for event in manifest.get("lifecycle_events", [])
+            if event.get("event_type") == "modified"
+        }
+        if set(structural_reviews) - modified_ids:
+            output["verdict"] = "ALERT"
+            output["structural_status"] = "UNEXPECTED_STRUCTURAL_REVIEW"
+            return output
+        for identity in sorted(modified_ids):
+            name = identity[0] + ":" + identity[1]
+            data = structural_reviews.get(identity)
+            if data is None:
+                output["structural_results"][name] = {
+                    "status": "UNKNOWN", "code": "STRUCTURAL_REVIEW_MISSING"}
+            elif not isinstance(data, dict):
+                output["structural_results"][name] = {
+                    "status": "ALERT", "code": "INVALID_STRUCTURAL_REVIEW"}
+            else:
+                try:
+                    output["structural_results"][name] = review_structural_removals(
+                        authorized=output["policy_results"].get(name, {"status": "UNKNOWN"}),
+                        **data)
+                except (TypeError, ValueError):
+                    output["structural_results"][name] = {
+                        "status": "ALERT", "code": "INVALID_STRUCTURAL_REVIEW"}
+        if any(r["status"] == "ALERT" for r in output["structural_results"].values()):
+            output["structural_status"] = "ALERT"
+            output["verdict"] = "ALERT"
+        elif output["structural_results"] and all(
+                r["status"] == "PASS_SCOPED"
+                for r in output["structural_results"].values()):
+            output["structural_status"] = "PASS_SCOPED"
+        else:
+            output["structural_status"] = "UNKNOWN"
     return output
