@@ -45,10 +45,10 @@ def compare_handoff_with_policy_validated(
     for identity, (manifest, event) in declared.items():
         report = policy_approvals.get(identity)
         if report is None:
-            output["policy_results"][identity] = {
+            output["policy_results"][identity[0] + ":" + identity[1]] = {
                 "status": "UNKNOWN", "code": "SIGNED_POLICY_APPROVAL_MISSING"}
             continue
-        output["policy_results"][identity] = verify_event_policy_authorization(
+        output["policy_results"][identity[0] + ":" + identity[1]] = verify_event_policy_authorization(
             plan, manifest, event, report,
             trusted_issuer_keys=trusted_issuer_keys,
             issuer_policy_scope=issuer_policy_scope,
