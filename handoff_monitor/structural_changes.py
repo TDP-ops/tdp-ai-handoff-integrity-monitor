@@ -8,18 +8,24 @@ import csv
 from pathlib import Path
 
 from .xlsx_structure import xlsx_first_row_columns
-from .pdf_structure import pdf_page_count, pdf_page_hash
+from .pdf_structure import pdf_page_hash
 
 MAX_BYTES = 8 * 1024 * 1024
 
 
 def _pdf_page_identifiers(path):
     """Identify unique simple PDF content-stream pages, not rendered pages."""
-    count = pdf_page_count(path)
-    if count > 1000:
+    # pdf_page_count handles page-tree-only documents and deliberately rejects
+    # content streams. The pinned page-stream extractor handles this subset.
+    # One first out-of-range lookup returns None after a verified page tree.
+    identities = []
+    for index in range(1000):
+        digest = pdf_page_hash(path, index)
+        if digest is None:
+            break
+        identities.append("pdf-page-sha256:" + digest)
+    else:
         raise ValueError("Too many PDF pages")
-    identities = ["pdf-page-sha256:" + pdf_page_hash(path, index)
-                  for index in range(count)]
     if len(set(identities)) != len(identities):
         raise ValueError("Repeated identical pages cannot be identified uniquely")
     return set(identities)
