@@ -8,8 +8,22 @@ import csv
 from pathlib import Path
 
 from .xlsx_structure import xlsx_first_row_columns
+from .pdf_structure import pdf_page_count, pdf_page_hash
 
 MAX_BYTES = 8 * 1024 * 1024
+
+
+def _pdf_page_identifiers(path):
+    """Identify unique simple PDF content-stream pages, not rendered pages."""
+    count = pdf_page_count(path)
+    if count > 1000:
+        raise ValueError("Too many PDF pages")
+    identities = ["pdf-page-sha256:" + pdf_page_hash(path, index)
+                  for index in range(count)]
+    if len(set(identities)) != len(identities):
+        raise ValueError("Repeated identical pages cannot be identified uniquely")
+    return set(identities)
+
 
 
 def _csv_columns(path):
@@ -28,13 +42,13 @@ def review_structural_removals(
         allowed_removed, sheet_name=None):
     """Validate observed removed columns against a verifier-owned allowlist.
 
-    change_log consists of {"item": column_name, "reason": explanation}.
+    change_log consists of {"item": exact_item_id, "reason": explanation}.
     The allowlist MUST originate from a separately approved instruction,
-    not the modifying agent. A PDF page-count reduction is not sufficient
-    to identify which page was deleted, so this API does not certify PDF
-    deletions (a page-identity extractor is needed).
+    not the modifying agent. Simple supported PDFs use unique page-content
+    stream hashes, not page numbers or rendered identity; unsupported and
+    duplicate pages remain UNKNOWN rather than a false approval.
     """
-    if kind not in ("csv", "xlsx"):
+    if kind not in ("csv", "xlsx", "pdf"):
         return {"status": "UNKNOWN", "code": "REMOVAL_EXTRACTOR_UNSUPPORTED"}
     if (not isinstance(change_log, list)
             or not isinstance(allowed_removed, (set, frozenset))
@@ -45,13 +59,15 @@ def review_structural_removals(
     try:
         if kind == "csv":
             before, after = _csv_columns(source_file), _csv_columns(result_file)
+        elif kind == "pdf":
+            before, after = _pdf_page_identifiers(source_file), _pdf_page_identifiers(result_file)
         else:
             before = xlsx_first_row_columns(source_file, sheet_name)
             after = xlsx_first_row_columns(result_file, sheet_name)
         if before is None or after is None:
             return {"status": "UNKNOWN", "code": "WORKSHEET_NOT_COMPARABLE"}
     except (OSError, ValueError, UnicodeError, csv.Error, StopIteration,
-            RuntimeError, OverflowError):
+            RuntimeError, OverflowError, MemoryError, RecursionError):
         return {"status": "UNKNOWN", "code": "STRUCTURE_NOT_OBSERVABLE"}
     removed = before - after
     added = after - before
