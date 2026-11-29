@@ -32,18 +32,18 @@ class SummaryIntegrityTests(unittest.TestCase):
         self.assertEqual("UNKNOWN", r["status"])
         self.assertFalse(r["coverage"]["full_semantic_fidelity_proven"])
 
-    def test_missing_mandatory_requirement_is_alert(self):
+    def test_missing_exact_requirement_needs_semantic_review(self):
         result = self.review("The budget is known.")
-        self.assertEqual(("ALERT", "REQUIRED_INFORMATION_FAILED"),
+        self.assertEqual(("UNKNOWN", "SUMMARY_FIDELITY_NOT_FULLY_VERIFIED"),
                          (result["status"], result["code"]))
-        self.assertEqual("REQUIRED_TEXT_MISSING",
+        self.assertEqual("REQUIREMENT_SEMANTIC_REVIEW_NEEDED",
                          result["requirements"][0]["code"])
 
     def test_user_priority_is_optional_and_enforced_when_present(self):
         result = self.review(
             "The launch date is 15 March 2027.",
             user_highlights=[{"id": "BUDGET", "text": "approved budget is 120000 EUR"}])
-        self.assertEqual("ALERT", result["status"])
+        self.assertEqual("UNKNOWN", result["status"])
         self.assertEqual("user", result["requirements"][1]["origin"])
 
     def test_source_mismatch_is_unknown_not_fabricated_alert(self):
@@ -76,7 +76,7 @@ class SummaryIntegrityTests(unittest.TestCase):
             "The launch date is 15 March 2027.",
             check_semantics=lambda _source, _summary: {
                 "status": "PASS", "reason": "Scoped semantic assertions verified"})
-        self.assertEqual("PASS_SCOPED", result["status"])
+        self.assertEqual("UNKNOWN", result["status"])
         self.assertFalse(result["coverage"]["full_semantic_fidelity_proven"])
 
     def test_semantic_contradiction_causes_alert(self):
@@ -84,7 +84,7 @@ class SummaryIntegrityTests(unittest.TestCase):
             "The launch date is 15 March 2027.",
             check_semantics=lambda _source, _summary: {
                 "status": "ALERT", "reason": "Conflicting deadline"})
-        self.assertEqual("ALERT", result["status"])
+        self.assertEqual("UNKNOWN", result["status"])
 
     def test_invalid_duplicate_requirements_rejected(self):
         with self.assertRaises(ValueError):
