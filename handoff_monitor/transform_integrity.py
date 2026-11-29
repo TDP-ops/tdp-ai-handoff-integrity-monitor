@@ -82,6 +82,10 @@ def check_text_transformation(*, source_file, result_file,
     if any(x["status"] == "UNKNOWN" for x in review["requirements"]):
         return {"status": "UNKNOWN", "code": "REQUIRED_TEXT_SEMANTIC_REVIEW",
                 "stage": "transformation", "review": review}
+    # With no explicit preservation obligations there is nothing to certify.
+    if not review["requirements"] and not review["numeric_facts"]:
+        return {"status": "UNKNOWN", "code": "PRESERVATION_CONTRACT_MISSING",
+                "stage": "contract", "review": review}
     # Even a fully verified set of *contracted* facts cannot prove every
     # non-contracted semantic assertion remained correct.
     return {"status": "PASS_SCOPED", "code": "CONTRACTED_FACTS_PRESERVED",
