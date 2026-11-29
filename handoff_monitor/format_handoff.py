@@ -7,6 +7,7 @@ probe cannot upgrade an unproven receiver custody claim.
 from .validation import compare_handoff_validated
 from .format_health import check_format_health
 from .xlsx_formula_integrity import check_xlsx_formulas
+from .media_format_health import check_png_health, check_wav_health
 
 
 def compare_handoff_with_format_health(plan, sent, received, *,
@@ -26,13 +27,18 @@ def compare_handoff_with_format_health(plan, sent, received, *,
         for artifact in manifest.get("artifacts", []):
             aid = artifact["artifact_id"]
             kind = artifact.get("kind")
-            if kind not in ("csv", "json", "xlsx"):
+            if kind not in ("csv", "json", "xlsx", "image", "audio"):
                 continue
             path = file_map.get(aid) if isinstance(file_map, dict) else None
             if path is None:
                 check = {"status": "UNKNOWN", "code": "FILE_NOT_OBSERVABLE"}
             else:
-                check = check_format_health(kind=kind, file_path=path)
+                if kind == "image":
+                    check = check_png_health(path)
+                elif kind == "audio":
+                    check = check_wav_health(path)
+                else:
+                    check = check_format_health(kind=kind, file_path=path)
             result["format_results"][role + ":" + aid] = check
             checks.append(check)
     if any(c["status"] == "ALERT" for c in checks):
