@@ -8,13 +8,15 @@ from .validation import compare_handoff_validated
 from .policy_evidence import verify_event_policy_authorization
 from .transform_integrity import check_text_transformation
 from .structural_changes import review_structural_removals
+from .docx_table_integrity import review_docx_tables
 
 
 def compare_handoff_with_policy_validated(
         plan, sent, received, *, policy_approvals=None,
         trusted_issuer_keys=None, issuer_policy_scope=None,
         revoked_policy_refs=None, revoked_issuer_keys=None,
-        transform_reviews=None, structural_reviews=None, **kwargs):
+        transform_reviews=None, structural_reviews=None,
+        table_reviews=None, **kwargs):
     """Verify policy approvals for each declared lifecycle event.
 
     policy_approvals maps (manifest_role, event_id) to signed policy grants.
@@ -23,7 +25,7 @@ def compare_handoff_with_policy_validated(
     """
     base = compare_handoff_validated(plan, sent, received, **kwargs)
     output = dict(base, policy_status="UNKNOWN", policy_results={},
-                  transform_results={}, structural_results={})
+                  transform_results={}, structural_results={}, table_results={})
     if not isinstance(policy_approvals, dict):
         output["policy_status"] = "POLICY_EVIDENCE_MISSING"
         return output
@@ -156,4 +158,48 @@ def compare_handoff_with_policy_validated(
             output["structural_status"] = "PASS_SCOPED"
         else:
             output["structural_status"] = "UNKNOWN"
+    # Table-cell edits use the same separately verified policy approval;
+    # the verifier independently supplies exact old/new permitted cell values.
+    if table_reviews is not None:
+        if not isinstance(table_reviews, dict):
+            output["verdict"] = "ALERT"
+            output["table_status"] = "INVALID_TABLE_REVIEWS"
+            return output
+        modified_ids = {
+            (role, event["event_id"])
+            for role, manifest in (("sent", sent), ("received", received))
+            for event in manifest.get("lifecycle_events", [])
+            if event.get("event_type") == "modified"
+        }
+        if set(table_reviews) - modified_ids:
+            output["verdict"] = "ALERT"
+            output["table_status"] = "UNEXPECTED_TABLE_REVIEW"
+            return output
+        for identity in sorted(modified_ids):
+            name = identity[0] + ":" + identity[1]
+            data = table_reviews.get(identity)
+            if data is None:
+                output["table_results"][name] = {
+                    "status": "UNKNOWN", "code": "TABLE_REVIEW_MISSING"}
+            elif not isinstance(data, dict):
+                output["table_results"][name] = {
+                    "status": "ALERT", "code": "INVALID_TABLE_REVIEW"}
+            else:
+                try:
+                    output["table_results"][name] = review_docx_tables(
+                        authorized=output["policy_results"].get(
+                            name, {"status": "UNKNOWN"}), **data)
+                except (TypeError, ValueError):
+                    output["table_results"][name] = {
+                        "status": "ALERT", "code": "INVALID_TABLE_REVIEW"}
+        if any(r["status"] == "ALERT"
+               for r in output["table_results"].values()):
+            output["table_status"] = "ALERT"
+            output["verdict"] = "ALERT"
+        elif output["table_results"] and all(
+                r["status"] == "PASS_SCOPED"
+                for r in output["table_results"].values()):
+            output["table_status"] = "PASS_SCOPED"
+        else:
+            output["table_status"] = "UNKNOWN"
     return output
