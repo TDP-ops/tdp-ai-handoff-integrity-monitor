@@ -6,11 +6,12 @@ probe cannot upgrade an unproven receiver custody claim.
 """
 from .validation import compare_handoff_validated
 from .format_health import check_format_health
+from .xlsx_formula_integrity import check_xlsx_formulas
 
 
 def compare_handoff_with_format_health(plan, sent, received, *,
                                       sender_files=None, receiver_files=None,
-                                      **kwargs):
+                                      formula_change_policies=None, **kwargs):
     result = compare_handoff_validated(
         plan, sent, received, sender_files=sender_files,
         receiver_files=receiver_files, **kwargs)
@@ -41,4 +42,33 @@ def compare_handoff_with_format_health(plan, sent, received, *,
         result["format_status"] = "PASS_SCOPED"
     else:
         result["format_status"] = "UNKNOWN"
+    # Only verified observed XLSX bytes are compared; an explicit check can
+    # report formula corruption without recalculating workbook expressions.
+    xlsx_ids = sorted({
+        a["artifact_id"]
+        for event in (sent, received)
+        for a in event.get("artifacts", [])
+        if a.get("kind") == "xlsx"
+    })
+    result["formula_results"] = {}
+    for aid in xlsx_ids:
+        source = sender_files.get(aid) if isinstance(sender_files, dict) else None
+        receiver = receiver_files.get(aid) if isinstance(receiver_files, dict) else None
+        if source is None or receiver is None:
+            observation = {"status": "UNKNOWN", "code": "FORMULA_BYTES_UNOBSERVABLE"}
+        else:
+            policy = (formula_change_policies.get(aid)
+                      if isinstance(formula_change_policies, dict) else None)
+            observation = check_xlsx_formulas(
+                source_file=source, receiver_file=receiver,
+                allowed_formula_changes=policy)
+        result["formula_results"][aid] = observation
+    if any(x["status"] == "ALERT" for x in result["formula_results"].values()):
+        result["verdict"] = "ALERT"
+        result["formula_status"] = "ALERT"
+    elif result["formula_results"] and all(
+            x["status"] == "PASS_SCOPED" for x in result["formula_results"].values()):
+        result["formula_status"] = "PASS_SCOPED"
+    elif result["formula_results"]:
+        result["formula_status"] = "UNKNOWN"
     return result
