@@ -1,6 +1,7 @@
 """Adversarial evidence-retrieval regressions: no unsupported semantic PASS."""
 import unittest
 
+from handoff_monitor.summary_integrity import review_summary
 from handoff_monitor.claim_evidence import (
     retrieve_claim_evidence, validate_claim_evidence)
 
@@ -61,6 +62,19 @@ class ClaimEvidenceTests(unittest.TestCase):
                 {"id": "x", "text": "January", "required": False},
                 {"id": "x", "text": "approval", "required": False},
             ])
+
+    def test_summary_claim_has_source_citations_without_global_pass(self):
+        result = review_summary(
+            source_text=self.SOURCE,
+            summary_text="Client confirmation is needed before the January start.",
+            contract_requirements=[],
+            claims=[{"id": "condition",
+                     "text": "Client confirmation is needed before the January start.",
+                     "required": True}])
+        self.assertEqual("UNKNOWN", result["status"])
+        self.assertEqual(1, len(result["claim_evidence"]))
+        self.assertTrue(result["claim_evidence"][0]["evidence_candidates"])
+        self.assertFalse(result["coverage"]["full_semantic_fidelity_proven"])
 
     def test_nonevidence_remains_unknown(self):
         r = self.verify("No corresponding fact is present.", source="Blue.")
