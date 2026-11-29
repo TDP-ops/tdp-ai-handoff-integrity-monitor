@@ -45,7 +45,7 @@ The planned development sequence is:
 
 A separate, optional local adapter is available:
 
-\`\`\`python
+```python
 from handoff_monitor import compare_handoff_with_summary_validated
 
 result = compare_handoff_with_summary_validated(
@@ -61,11 +61,11 @@ result = compare_handoff_with_summary_validated(
         ],
     },
 )
-\`\`\`
+```
 
-The deterministic numeric verifier supports narrow subject/value/currency observations. It recognizes some formatting changes without requiring the original sentence verbatim, detects directly observed contradictions and missing *contracted* money facts, and abstains on ambiguous wording or evidence. These are **not general-purpose semantic understanding or factual-completeness checks**. An arbitrary \`check_semantics\` callback is advisory and cannot create a trusted PASS or ALERT. Exact-contract phrases that are absent verbatim need semantic review rather than automatic violation.
+The deterministic numeric verifier supports narrow subject/value/currency observations. It recognizes some formatting changes without requiring the original sentence verbatim, detects directly observed contradictions and missing *contracted* money facts, and abstains on ambiguous wording or evidence. These are **not general-purpose semantic understanding or factual-completeness checks**. An arbitrary `check_semantics` callback is advisory and cannot create a trusted PASS or ALERT. Exact-contract phrases that are absent verbatim need semantic review rather than automatic violation.
 
-An exact-value match produces at most \`PASS_SCOPED\` inside \`summary_review\`; the overall handoff remains \`UNKNOWN\` without separately authenticated full-content and receiver evidence. A demonstrated scoped contradiction can add \`SUMMARY_REQUIREMENT_VIOLATION\` and promote the overall handoff to \`ALERT\`. In every case the existing handoff validation and findings remain in force.
+An exact-value match produces at most `PASS_SCOPED` inside `summary_review`; the overall handoff remains `UNKNOWN` without separately authenticated full-content and receiver evidence. A demonstrated scoped contradiction can add `SUMMARY_REQUIREMENT_VIOLATION` and promote the overall handoff to `ALERT`. In every case the existing handoff validation and findings remain in force.
 
 **Trust boundary:** source/summary strings, user highlights, and asserted contract requirements are currently caller-supplied. The adapter does not authenticate these against the approved contract, independent receiver observations or actual operation of an agent. General semantic entailment, contextual omission testing, live-agent integration, benchmarked false-positive/false-negative rates and runtime latency/cost measurements remain open. No external model/API or user-data transfer is introduced by this adapter.
 
