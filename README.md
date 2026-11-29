@@ -63,6 +63,13 @@ result = compare_handoff_with_summary_validated(
 )
 ```
 
+Optional `claims=[{"id":"c1","text":"...","required":true}]` can retrieve
+local candidate passages for summary assertions, including verifiable start/end
+offsets. Candidates are lexical retrieval evidence, **not semantic entailment**.
+Paraphrases, conditions, negations, contradiction detection outside narrow numeric
+facts, unsupported languages and obligations remain `UNKNOWN` until a proven
+entailment evaluator is integrated. No independent receiver custody is claimed.
+
 The deterministic numeric verifier supports narrow subject/value/currency observations. It recognizes some formatting changes without requiring the original sentence verbatim, detects directly observed contradictions and missing *contracted* money facts, and abstains on ambiguous wording or evidence. These are **not general-purpose semantic understanding or factual-completeness checks**. An arbitrary `check_semantics` callback is advisory and cannot create a trusted PASS or ALERT. Exact-contract phrases that are absent verbatim need semantic review rather than automatic violation.
 
 An exact-value match produces at most `PASS_SCOPED` inside `summary_review`; the overall handoff remains `UNKNOWN` without separately authenticated full-content and receiver evidence. A demonstrated scoped contradiction can add `SUMMARY_REQUIREMENT_VIOLATION` and promote the overall handoff to `ALERT`. In every case the existing handoff validation and findings remain in force.
