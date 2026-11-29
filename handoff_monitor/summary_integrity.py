@@ -10,6 +10,7 @@ import re
 import unicodedata
 
 from .semantic_evidence import check_numeric_facts
+from .claim_evidence import retrieve_claim_evidence, validate_claim_evidence
 
 MAX_INPUT = 2_000_000
 MAX_REQUIREMENTS = 1000
@@ -44,7 +45,7 @@ def _valid_requirements(items, *, origin):
 def review_summary(*, source_text, summary_text, contract_requirements,
                    user_highlights=None, sample_size=None,
                    sample_seed="default", check_semantics=None,
-                   numeric_facts=None):
+                   numeric_facts=None, claims=None):
     """Review exact requirements, optional user marks, and sampled source spans.
 
     contract_requirements is a list of {"id": "...", "text": "..."}.
@@ -58,6 +59,8 @@ def review_summary(*, source_text, summary_text, contract_requirements,
     as summary obligations. check_semantics is an optional trusted callback
     for one (source_text, summary_text) pair; it may return
     {"status":"PASS"|"ALERT"|"UNKNOWN","reason":str}.
+    claims optionally indexes claimed summary facts against source excerpts;
+    lexical evidence candidates never constitute independent entailment.
     A free-form callback is advisory only, not independently authenticated.
     An unchecked overall semantic fidelity remains UNKNOWN.
     """
@@ -116,6 +119,13 @@ def review_summary(*, source_text, summary_text, contract_requirements,
         source_text=source_text, summary_text=summary_text,
         facts=[] if numeric_facts is None else numeric_facts)
 
+    claim_checks = retrieve_claim_evidence(
+        source_text=source_text,
+        claims=[] if claims is None else claims)
+    if not validate_claim_evidence(
+            source_text=source_text, claim_results=claim_checks):
+        raise ValueError("Invalid evidence offsets")
+
     semantic = {"status": "UNKNOWN", "reason": "No independently evaluated semantic fidelity"}
     if check_semantics is not None:
         if not callable(check_semantics):
@@ -136,6 +146,8 @@ def review_summary(*, source_text, summary_text, contract_requirements,
     has_unknown = has_unknown or any(x["status"] == "UNKNOWN" for x in numeric_checks)
     if not checks and not numeric_checks:
         has_unknown = True
+    if any(x["status"] == "UNKNOWN" for x in claim_checks):
+        has_unknown = True
     result = ("ALERT" if has_alert
               else "UNKNOWN" if has_unknown or not numeric_checks
               else "PASS_SCOPED")
@@ -146,12 +158,15 @@ def review_summary(*, source_text, summary_text, contract_requirements,
                  else "SCOPED_SUMMARY_CHECKS_PASSED"),
         "requirements": checks,
         "numeric_facts": numeric_checks,
+        "claim_evidence": claim_checks,
         "samples": samples,
         "semantic_assessment": semantic,
         "coverage": {
             "required_total": len(checks),
             "required_passed": sum(x["status"] == "PASS" for x in checks),
             "numeric_facts_checked": len(numeric_checks),
+            "claims_with_candidates": sum(bool(x["evidence_candidates"]) for x in claim_checks),
+            "claims_total": len(claim_checks),
             "sampled_for_review": len(samples),
             "source_sentences_considered": len(unique),
             "full_semantic_fidelity_proven": False,
