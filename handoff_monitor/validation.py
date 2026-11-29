@@ -108,6 +108,52 @@ def compare_handoff_validated(plan, sent, received, **kwargs):
     return compare_handoff(plan, sent, received, **kwargs)
 
 
+
+def compare_handoff_with_summary_validated(plan, sent, received, *,
+                                           summary_review, **kwargs):
+    """Run local scoped summary checks after schema-first handoff validation.
+
+    Caller-supplied source/summary strings are not independently authenticated
+    as remote receiver bytes. A passing scoped check CANNOT create a global
+    PASS until independently observed end-to-end fidelity is established.
+    Existing handoff findings and ALERT priority are preserved.
+    """
+    if not isinstance(summary_review, dict):
+        return {
+            "handoff_id": sent.get("handoff_id") if isinstance(sent, dict) else None,
+            "verdict": "ALERT", "findings": [
+                finding("INVALID_MANIFEST", "ALERT",
+                        explanation="summary_review must be an object")],
+        }
+    core = compare_handoff_validated(plan, sent, received, **kwargs)
+    if any(item.get("code") == "INVALID_MANIFEST" for item in core["findings"]):
+        return core
+    from .summary_integrity import review_summary
+    try:
+        review = review_summary(**summary_review)
+    except (TypeError, ValueError) as exc:
+        core["findings"].append(finding(
+            "INVALID_MANIFEST", "ALERT",
+            explanation="Invalid summary evidence: " + type(exc).__name__))
+        core["verdict"] = "ALERT"
+        return core
+
+    core["summary_review"] = review
+    if review["status"] == "ALERT":
+        core["findings"].append(finding(
+            "SUMMARY_REQUIREMENT_VIOLATION", "ALERT",
+            explanation="Locally observed required summary facts contradicted or absent"))
+        core["verdict"] = "ALERT"
+    else:
+        # Even PASS_SCOPED does not prove entire summary or provenance.
+        core["findings"].append(finding(
+            "SUMMARY_FIDELITY_UNVERIFIED", "UNKNOWN",
+            explanation="Only caller-supplied scoped summary evidence was checked"))
+        if core["verdict"] != "ALERT":
+            core["verdict"] = "UNKNOWN"
+    return core
+
+
 def compare_journey_validated(plan, handoffs, *, file_evidence=None):
     """Validate every event and the plan before multi-hop comparison.
 
