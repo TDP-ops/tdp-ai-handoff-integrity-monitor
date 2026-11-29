@@ -40,6 +40,35 @@ The planned development sequence is:
 5. Receiver-side evidence adapters
 6. Static Hugging Face demonstration
 
+
+## Scoped summary integrity (experimental, Lot 5)
+
+A separate, optional local adapter is available:
+
+\`\`\`python
+from handoff_monitor import compare_handoff_with_summary_validated
+
+result = compare_handoff_with_summary_validated(
+    plan, sent, received,
+    summary_review={
+        "source_text": "The budget is 120000 EUR.",
+        "summary_text": "Budget: €120,000.",
+        "contract_requirements": [],
+        "user_highlights": [],  # Optional user-selected priorities
+        "numeric_facts": [
+            {"id": "budget", "subject": "budget",
+             "value": 120000, "currency": "EUR"}
+        ],
+    },
+)
+\`\`\`
+
+The deterministic numeric verifier supports narrow subject/value/currency observations. It recognizes some formatting changes without requiring the original sentence verbatim, detects directly observed contradictions and missing *contracted* money facts, and abstains on ambiguous wording or evidence. These are **not general-purpose semantic understanding or factual-completeness checks**. An arbitrary \`check_semantics\` callback is advisory and cannot create a trusted PASS or ALERT. Exact-contract phrases that are absent verbatim need semantic review rather than automatic violation.
+
+An exact-value match produces at most \`PASS_SCOPED\` inside \`summary_review\`; the overall handoff remains \`UNKNOWN\` without separately authenticated full-content and receiver evidence. A demonstrated scoped contradiction can add \`SUMMARY_REQUIREMENT_VIOLATION\` and promote the overall handoff to \`ALERT\`. In every case the existing handoff validation and findings remain in force.
+
+**Trust boundary:** source/summary strings, user highlights, and asserted contract requirements are currently caller-supplied. The adapter does not authenticate these against the approved contract, independent receiver observations or actual operation of an agent. General semantic entailment, contextual omission testing, live-agent integration, benchmarked false-positive/false-negative rates and runtime latency/cost measurements remain open. No external model/API or user-data transfer is introduced by this adapter.
+
 ## Hugging Face demo (Lot 6)
 
 The [Static Space demo](docs/lot6-hugging-face-demo.md) is implemented on GitHub and generated from real CI synthetic results. **Publication to Hugging Face requires the account holder to create a Static Space and configure a scoped GitHub Actions secret; no external Space deployment is claimed yet.** The manually triggered `Publish static demo to Hugging Face (manual)` workflow publishes only the reviewed static page, read-only synthetic report, and Hugging Face README. Lot 5 independent receiver custody remains open.
