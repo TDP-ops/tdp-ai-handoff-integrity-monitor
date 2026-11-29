@@ -109,10 +109,10 @@ def check_wav_health(file_path):
     raw, problem = _read_bounded(file_path, MAX_WAV)
     if problem:
         return problem
+    if raw.startswith(b"RIFF") and len(raw) < 12:
+        return _report("ALERT", "WAV_HEADER_TRUNCATED")
     if not (raw.startswith(b"RIFF") and raw[8:12] == b"WAVE"):
         return _report("UNKNOWN", "NOT_OBSERVED_AS_RIFF_WAV")
-    if len(raw) < 12:
-        return _report("ALERT", "WAV_HEADER_TRUNCATED")
     declared = struct.unpack_from("<I", raw, 4)[0] + 8
     if declared > len(raw):
         return _report("ALERT", "WAV_TRUNCATED_DATA",
