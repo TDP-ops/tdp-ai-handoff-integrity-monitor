@@ -1,0 +1,2 @@
+# Optional bounded PDF parsing fallback; BSD-3-Clause (PyPI pypdf 5.9.0)
+pypdf==5.9.0
