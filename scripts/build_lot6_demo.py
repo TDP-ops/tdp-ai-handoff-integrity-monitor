@@ -102,7 +102,7 @@ def build():
         json.dumps(dataset, indent=2, ensure_ascii=True, sort_keys=True) + "\n",
         encoding="utf-8")
     (OUTPUT / "comparison.json").write_text(
-        json.dumps(comparison, indent=2, ensure_ascii=True, sort_keys=True) + "\\n",
+        json.dumps(comparison, indent=2, ensure_ascii=True, sort_keys=True) + "\n",
         encoding="utf-8")
     if ((OUTPUT / "report.json").stat().st_size > 100_000
             or (OUTPUT / "comparison.json").stat().st_size > 30_000):
