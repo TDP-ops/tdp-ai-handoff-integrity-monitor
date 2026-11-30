@@ -44,6 +44,7 @@ jobs:
           test -s demo/dist/README.md
           test -s demo/dist/index.html
           test -s demo/dist/report.json
+          test -s demo/dist/comparison.json
       - name: Validate browser JavaScript syntax (no external dependencies)
         run: |
           python3 - <<'PY'
@@ -64,14 +65,19 @@ jobs:
           import json
           from pathlib import Path
           root = Path("demo/dist")
-          assert sorted(p.name for p in root.iterdir()) == ["README.md", "index.html", "report.json"]
+          assert sorted(p.name for p in root.iterdir()) == ["README.md", "comparison.json", "index.html", "report.json"]
           readme = (root/"README.md").read_text()
           html = (root/"index.html").read_text()
           report = json.loads((root/"report.json").read_text())
+          comparison = json.loads((root/"comparison.json").read_text())
           assert readme.startswith("---\n") and "sdk: static" in readme and "app_file: index.html" in readme
           assert "fetch(\"./report.json\"" in html
           assert report["total_cases"] == 155 and len(report["cases"]) == 155
           assert report["counts"]["TP"] == 69 and report["counts"]["abstentions_unscored"] == 66
           assert len(report["source_commit"]) == 40
+          assert comparison["baseline_unknown"] == 66
+          assert comparison["replayed_unknown_cases"] == 13
+          assert comparison["unknown_to_alert"] == 13
+          assert comparison["unknown_to_pass"] == 0
           assert not any("private_key" in p.name or "secret" in p.name for p in root.iterdir())
           PY
