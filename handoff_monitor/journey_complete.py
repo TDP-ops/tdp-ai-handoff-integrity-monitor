@@ -55,6 +55,8 @@ def compare_journey_complete_validated(plan, handoffs, *, file_evidence=None):
         verdict = "ALERT"
     else:
         verdict = base["verdict"]
+    # Report format status separately from topology. A graph ALERT still
+    # dominates the journey verdict, even when every format probe passes.
     format_status = (
         "ALERT" if any(r["verdict"] == "ALERT" for r in enhanced)
         else "UNKNOWN" if not enhanced or "UNKNOWN" in statuses
