@@ -4,7 +4,7 @@ Never upgrade a local PASS or a valid key signature to a claim of authenticated
 remote delivery. The independent verifier context must be caller-provisioned.
 """
 from .core import observe_file
-from .validation import compare_handoff_validated
+from . import compare_handoff_complete_validated
 
 
 def _compare_handoff_with_receipts(
@@ -18,7 +18,7 @@ def _compare_handoff_with_receipts(
     digest to which the receiver receipt is bound. This local demonstration
     cannot authenticate physical separation of hosts or operators.
     """
-    local = compare_handoff_validated(
+    local = compare_handoff_complete_validated(
         plan, sent, received, sender_files=sender_files,
         receiver_files=receiver_files, reference_files=reference_files,
         history=history, policy_grants=policy_grants)
