@@ -9,11 +9,16 @@ from .format_handoff import compare_handoff_with_format_health
 from .core import finding
 
 
-def compare_journey_complete_validated(plan, handoffs, *, file_evidence=None):
+def compare_journey_complete_validated(
+        plan, handoffs, *, file_evidence=None,
+        outcome_reports_by_handoff=None, receiver_registry=None,
+        receiver_ids_by_handoff=None):
     """Combine strict journey checks with supported local format checks per hop.
 
     file_evidence maps handoff_id -> {"sender_files": ..., "receiver_files": ...}.
     Existing legacy compare_journey_validated is intentionally unchanged.
+    Optional outcome_reports_by_handoff contains B-signed per-artifact reports
+    keyed by handoff_id. Receiver IDs and trusted keys belong to the verifier.
     """
     base = compare_journey_validated(
         plan, handoffs, file_evidence=file_evidence)
@@ -61,10 +66,80 @@ def compare_journey_complete_validated(plan, handoffs, *, file_evidence=None):
         "ALERT" if any(r["verdict"] == "ALERT" for r in enhanced)
         else "UNKNOWN" if not enhanced or "UNKNOWN" in statuses
         else "PASS_SCOPED")
-    return dict(
+    result = dict(
         base, verdict=verdict, handoffs=enhanced,
         legacy_handoffs=base["handoffs"],
         format_journey_status=format_status,
         scope="validated_local_format_and_journey_only",
         custody_status="UNKNOWN" if verdict != "ALERT"
         else "NOT_EVALUATED_DUE_TO_ALERT")
+    # Signed receiver observations are a separate, explicit opt-in. The
+    # legacy journey/format behavior is unchanged when no reports are given.
+    if outcome_reports_by_handoff is None:
+        return result
+    if (not isinstance(outcome_reports_by_handoff, dict)
+            or not isinstance(receiver_ids_by_handoff, dict)
+            or receiver_registry is None
+            or not callable(getattr(receiver_registry,
+                                    "verify_outcome_and_record", None))
+            or set(outcome_reports_by_handoff) - set(observed_ids)
+            or set(receiver_ids_by_handoff) - set(observed_ids)):
+        issue = finding("INVALID_RECEIVER_OUTCOME_CONFIGURATION", "ALERT",
+                        explanation="Receiver evidence mapping or verifier is invalid")
+        result["findings"] = result["findings"] + [issue]
+        result["verdict"] = "ALERT"
+        result["receiver_journey_status"] = "NOT_EVALUATED_INVALID_CONFIGURATION"
+        return result
+    # Do not consume signed reports or modify the verifier's replay store if
+    # the input manifests or journey topology are already contradictory.
+    if base["verdict"] == "ALERT":
+        result["receiver_journey_status"] = "NOT_EVALUATED_JOURNEY_ALERT"
+        return result
+    from .custody import compare_handoff_with_custody
+    receiver_edges = {}
+    for hop in handoffs:
+        sent, received = hop["sent"], hop["received"]
+        hid = sent["handoff_id"]
+        provided = evidence.get(hid, {})
+        signed = outcome_reports_by_handoff.get(hid, {})
+        receiver_id = receiver_ids_by_handoff.get(hid)
+        verified = compare_handoff_with_custody(
+            plan, sent, received,
+            sender_files=provided.get("sender_files"),
+            receiver_files=provided.get("receiver_files"),
+            registry=receiver_registry, receipts={},
+            outcome_reports=signed, expected_receiver_id=receiver_id)
+        outcome_results = verified.get("outcome_results", {})
+        # Only a verified B-signed local receipt says RECEIVED. A signed
+        # NOT_RECEIVED is a definite negative local observation. Other
+        # anomalies have their own code; do not relabel them as NOT_RECEIVED.
+        statuses = [entry.get("status") for entry in outcome_results.values()]
+        codes = [entry.get("code") for entry in outcome_results.values()]
+        if verified.get("receiver_status") == "VERIFIED_LOCAL_RECEIPTS":
+            delivery = "RECEIVED"
+        elif "NOT_RECEIVED" in codes and verified.get("receiver_status") == "ALERT":
+            delivery = "NOT_RECEIVED"
+        elif verified.get("receiver_status") == "ALERT":
+            delivery = "RECEIVER_FAILURE"
+        else:
+            delivery = "UNKNOWN"
+        receiver_edges[hid] = {
+            "delivery_status": delivery,
+            "receiver_status": verified.get("receiver_status", "UNKNOWN"),
+            "outcome_results": outcome_results,
+            "failure_codes": verified.get("receiver_failure_codes", {}),
+            "local_verdict": verified["local_verdict"],
+            "scope": "verified_receiver_local_observation_only",
+        }
+        if verified["verdict"] == "ALERT":
+            result["verdict"] = "ALERT"
+    result["receiver_edge_results"] = receiver_edges
+    deliveries = [entry["delivery_status"] for entry in receiver_edges.values()]
+    result["receiver_journey_status"] = (
+        "NOT_RECEIVED" if "NOT_RECEIVED" in deliveries
+        else "RECEIVER_FAILURE" if "RECEIVER_FAILURE" in deliveries
+        else "UNKNOWN" if not deliveries or "UNKNOWN" in deliveries
+        else "RECEIVED")
+    # A chain of signed *local* observations cannot prove independently
+    # operated remote transport; the journey global PASS stays unavailable.
+    return result
