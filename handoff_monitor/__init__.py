@@ -14,6 +14,26 @@ def compare_handoff_validated(plan, sent, received, **kwargs):
     return validated(plan, sent, received, **kwargs)
 
 
+def compare_handoff_complete_validated(plan, sent, received, *,
+                                       sender_files=None, receiver_files=None,
+                                       formula_change_policies=None, **kwargs):
+    """Recommended schema-first single-hop API with local format evidence.
+
+    Performs existing strict validation, then scoped local format, PDF,
+    DOCX-order and XLSX-formula diagnostics. Only independently observed
+    defects can strengthen ALERT; successful scoped checks cannot create
+    a false global PASS or authenticate remote receipt.
+
+    The historical compare_handoff_validated remains available for exact
+    legacy behavior and the frozen 155-case benchmark.
+    """
+    from .format_handoff import compare_handoff_with_format_health
+    return compare_handoff_with_format_health(
+        plan, sent, received,
+        sender_files=sender_files, receiver_files=receiver_files,
+        formula_change_policies=formula_change_policies, **kwargs)
+
+
 def compare_handoff_with_summary_validated(plan, sent, received, *, summary_review, **kwargs):
     """Schema-first local handoff comparison with scoped summary findings."""
     from .validation import compare_handoff_with_summary_validated as validated
@@ -27,7 +47,8 @@ def compare_journey_validated(plan, handoffs, *, file_evidence=None):
 
 
 __all__ = [
-    "compare_handoff_validated", "compare_handoff_with_summary_validated",
+    "compare_handoff_validated", "compare_handoff_complete_validated",
+    "compare_handoff_with_summary_validated",
     "compare_journey_validated",
     "compare_handoff", "compare_journey", "digest_file",
 ]
