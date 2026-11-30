@@ -55,7 +55,9 @@ class PdfFallbackTests(unittest.TestCase):
     def test_unsupported_or_invalid_filter_is_not_false_pass(self):
         self.a.write_bytes(make_pdf_stream([b"uncompressed bad filter", b"also invalid"],
                                            filtered=True))
-        self.assertNotEqual("PASS_SCOPED", observe_pdf_pages(self.a)["status"])
+        observed = observe_pdf_pages(self.a)
+        self.assertEqual(("ALERT", "PDF_FLATE_STREAM_INVALID"),
+                         (observed["status"], observed["code"]))
 
     def test_missing_receiver_remains_unknown(self):
         self.a.write_bytes(make_pdf(2))
