@@ -127,7 +127,10 @@ class DocxTablePolicyIntegrationTests(unittest.TestCase):
                 "allowed_changes": {cell: ("25", "26")}
             }})
         self.assertEqual("VERIFIED_POLICY_AUTHORIZATIONS", r["policy_status"])
-        self.assertEqual("PASS_SCOPED", r["table_status"])
+        self.assertEqual("UNKNOWN", r["table_status"])
+        self.assertEqual(
+            "SIGNED_TABLE_CHANGE_SCOPE_UNVERIFIED",
+            r["table_results"]["received:" + fixture.event["event_id"]]["code"])
 
 
 if __name__ == "__main__":
