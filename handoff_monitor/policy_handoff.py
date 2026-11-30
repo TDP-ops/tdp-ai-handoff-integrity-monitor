@@ -152,11 +152,19 @@ def compare_handoff_with_policy_validated(
                     review_result = output["structural_results"][name]
                     if (review_result["status"] == "PASS_SCOPED"
                             and review_result.get("removed")):
-                        output["structural_results"][name] = {
-                            **review_result,
-                            "status": "UNKNOWN",
-                            "code": "SIGNED_REMOVAL_SCOPE_UNVERIFIED",
+                        signed_scope = output["policy_results"].get(name, {}).get("change_scope")
+                        expected_scope = {
+                            "type": "removed_items",
+                            "items": sorted(data.get("allowed_removed", [])),
                         }
+                        if signed_scope != expected_scope:
+                            output["structural_results"][name] = {
+                                **review_result,
+                                "status": "UNKNOWN" if signed_scope is None else "ALERT",
+                                "code": ("SIGNED_REMOVAL_SCOPE_UNVERIFIED"
+                                         if signed_scope is None
+                                         else "SIGNED_REMOVAL_SCOPE_MISMATCH"),
+                            }
                 except (TypeError, ValueError):
                     output["structural_results"][name] = {
                         "status": "ALERT", "code": "INVALID_STRUCTURAL_REVIEW"}
@@ -206,11 +214,22 @@ def compare_handoff_with_policy_validated(
                     review_result = output["table_results"][name]
                     if (review_result["status"] == "PASS_SCOPED"
                             and review_result.get("changed")):
-                        output["table_results"][name] = {
-                            **review_result,
-                            "status": "UNKNOWN",
-                            "code": "SIGNED_TABLE_CHANGE_SCOPE_UNVERIFIED",
+                        signed_scope = output["policy_results"].get(name, {}).get("change_scope")
+                        expected_scope = {
+                            "type": "docx_cells",
+                            "changes": [
+                                {"cell": key, "before": pair[0], "after": pair[1]}
+                                for key, pair in sorted(data.get("allowed_changes", {}).items())
+                            ],
                         }
+                        if signed_scope != expected_scope:
+                            output["table_results"][name] = {
+                                **review_result,
+                                "status": "UNKNOWN" if signed_scope is None else "ALERT",
+                                "code": ("SIGNED_TABLE_CHANGE_SCOPE_UNVERIFIED"
+                                         if signed_scope is None
+                                         else "SIGNED_TABLE_CHANGE_SCOPE_MISMATCH"),
+                            }
                 except (TypeError, ValueError):
                     output["table_results"][name] = {
                         "status": "ALERT", "code": "INVALID_TABLE_REVIEW"}
