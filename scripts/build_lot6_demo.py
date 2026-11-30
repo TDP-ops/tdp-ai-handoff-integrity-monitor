@@ -87,13 +87,25 @@ def build():
         capture_output=True, text=True, timeout=120, check=True)
     raw = json.loads(runner.stdout)
     dataset = sanitize(raw, commit=os.environ.get("GITHUB_SHA", ""))
+    # Independent, reproducible replay of the exact named historical UNKNOWN
+    # cases that now have additional local format evidence.
+    from compare_lot4_enriched_unknowns import measure_historical_unknown_replay
+    comparison = measure_historical_unknown_replay(raw["rows"])
+    if (comparison["replayed_unknown_cases"] != 13
+            or comparison["unknown_to_alert"] != 13
+            or comparison["baseline_unknown"] != 66):
+        raise ValueError("Enhanced replay diverged from reviewed baseline")
     OUTPUT.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(SRC / "index.html", OUTPUT / "index.html")
     shutil.copyfile(ROOT / "demo" / "space-README.md", OUTPUT / "README.md")
     (OUTPUT / "report.json").write_text(
         json.dumps(dataset, indent=2, ensure_ascii=True, sort_keys=True) + "\n",
         encoding="utf-8")
-    if (OUTPUT / "report.json").stat().st_size > 100_000:
+    (OUTPUT / "comparison.json").write_text(
+        json.dumps(comparison, indent=2, ensure_ascii=True, sort_keys=True) + "\\n",
+        encoding="utf-8")
+    if ((OUTPUT / "report.json").stat().st_size > 100_000
+            or (OUTPUT / "comparison.json").stat().st_size > 30_000):
         raise ValueError("Unexpected demo report size")
     print(f"Built Static Space: {len(dataset['cases'])} tested scenarios, "
           f"{dataset['counts']['TP']} flagged violations, "
