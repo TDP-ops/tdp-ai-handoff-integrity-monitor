@@ -67,7 +67,7 @@ def _payload(body):
                 or body.get("event_type") != "modified"
                 or not _valid_change_scope(body["change_scope"])):
             raise ValueError("Invalid signed change scope")
-        domain = b"TDP-POLICY-GRANT-V2\\x00"
+        domain = b"TDP-POLICY-GRANT-V2\x00"
     else:
         raise ValueError("Unsupported policy grant version")
     for name in FIELDS - {"version", "event_type"}:
