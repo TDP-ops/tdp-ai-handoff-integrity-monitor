@@ -81,6 +81,21 @@
     </div>
   </section>
 
+  <section class="section" aria-labelledby="comparison-title">
+    <div class="subhead"><h2 id="comparison-title">Before / after · targeted replay</h2><p>Separate controlled evaluation, not the historic 155-case score</p></div>
+    <div class="panel">
+      <p class="lead" style="font-size:14px">We recreated the same named synthetic defective-format cases from their original test builders and reran them with additional local format evidence. The historical data above remains unchanged. This does not prove delivery or measure all 66 abstentions.</p>
+      <div class="metrics" style="margin-top:20px">
+        <div class="metric"><div class="value" id="replay-count">—</div><div class="caption">Historical UNKNOWN scenarios re-tested</div></div>
+        <div class="metric"><div class="value" id="replay-alert">—</div><div class="caption">UNKNOWN → confirmed format ALERT</div></div>
+        <div class="metric"><div class="value" id="replay-pass">—</div><div class="caption">UNKNOWN → PASS (not inferred)</div></div>
+        <div class="metric"><div class="value" id="not-replayed">—</div><div class="caption">Other historical UNKNOWNs not re-tested</div></div>
+      </div>
+      <p class="status" id="comparison-status">Loading comparison evidence…</p>
+      <div class="tablewrap" style="margin-top:16px"><table><thead><tr><th>Scenario</th><th>Before</th><th>After</th><th>Observed evidence</th></tr></thead><tbody id="comparison-rows"><tr><td colspan="4">Loading…</td></tr></tbody></table></div>
+    </div>
+  </section>
+
   <section class="section" aria-labelledby="cases-title">
     <div class="subhead"><h2 id="cases-title">Explore the test corpus</h2><p>Search by scenario name or filter by result.</p></div>
     <div class="filters">
@@ -139,7 +154,30 @@ async function load(){
     $("table-status").textContent="No metrics are displayed without evidence.";
   }
 }
+async function loadComparison(){
+  try{
+    const response=await fetch("./comparison.json",{cache:"no-store"});
+    if(!response.ok)throw new Error("Comparison not published");
+    const report=await response.json();
+    if(report.method!=="matched_historical_cases_with_additional_local_format_evidence"||!Array.isArray(report.scenarios)||report.scenarios.length!==report.replayed_unknown_cases||report.baseline_unknown!==66||report.unknown_not_replayed+report.replayed_unknown_cases!==66)throw new Error("Invalid comparison");
+    $("replay-count").textContent=report.replayed_unknown_cases;
+    $("replay-alert").textContent=report.unknown_to_alert;
+    $("replay-pass").textContent=report.unknown_to_pass;
+    $("not-replayed").textContent=report.unknown_not_replayed;
+    $("comparison-status").textContent="Additional local evidence applied to re-created test inputs. Remaining scenarios were not re-evaluated; the 155-case benchmark was not re-scored.";
+    const body=$("comparison-rows");body.replaceChildren();
+    for(const item of report.scenarios){
+      const tr=document.createElement("tr");
+      const c1=el("td",item.case),c2=el("td",item.before),c3=el("td",item.after),c4=el("td",item.code);
+      tr.append(c1,c2,c3,c4);body.append(tr);
+    }
+  }catch(error){
+    $("comparison-status").textContent="New comparison evidence unavailable; historic totals above remain valid.";
+    $("comparison-rows").replaceChildren();
+  }
+}
 load();
+loadComparison();
 </script>
 </body>
 </html>
