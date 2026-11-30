@@ -24,7 +24,7 @@ Schema-first public Python entrypoints (recommended for untrusted manifest input
 ```python
 from handoff_monitor import (
     compare_handoff_complete_validated,
-    compare_journey_validated,
+    compare_journey_complete_validated,
 )
 
 # Preferred single-hop entrypoint: local integrity + available format checks.
@@ -32,9 +32,11 @@ single = compare_handoff_complete_validated(
     plan, sent, received,
     sender_files=sender_paths, receiver_files=receiver_paths)
 
-# Multi-hop currently uses the separately scoped historical edge comparator.
-journey = compare_journey_validated(
-    plan, [{"sent": sent, "received": received}])
+# Recommended multi-hop entrypoint: validated linear/DAG graph plus
+# format observations on each handoff, keyed by handoff_id.
+journey = compare_journey_complete_validated(
+    plan, handoffs,
+    file_evidence=evidence_by_handoff_id)
 ```
 
 `compare_handoff_complete_validated` runs the validated core comparator plus
@@ -42,11 +44,14 @@ scoped local diagnostics for supported formats, including PDF, DOCX and XLSX;
 a verified format defect may trigger `ALERT`, but a scoped check cannot
 authenticate remote receipt or turn missing evidence into `PASS`.
 `compare_handoff_with_custody` now uses this enriched single-hop evaluation
-before considering signed receiver evidence. Historical
-`compare_handoff_validated`, journey linear/DAG validation, benchmarking
-and independent signed-policy workflows retain their own semantics; they are
-**not silently migrated**. These still require explicit integration and
-independent acceptance tests if unified checks are desired.
+before considering signed receiver evidence. Historical `compare_handoff_validated` and `compare_journey_validated`,
+the frozen benchmark, and independent signed-policy workflows retain
+their original semantics and are **not silently migrated**. The new
+`compare_journey_complete_validated` is a separately validated wrapper:
+it keeps original journey graph checks, then evaluates available local
+format bytes at each edge. Neither wrapper authenticates remote custody;
+missing observations remain `UNKNOWN`. External consumers must choose
+the new entrypoint explicitly.
 
 `jsonschema==4.23.0` is required to call these validated entrypoints (installed by the repository CI). `compare_handoff` and `compare_journey` remain available for callers that separately enforce the canonical schema; **do not use them directly with untrusted manifests**. The `PASS` verdict of a local single-handoff byte check is not proof of independent remote receiver custody, and a coherent multi-hop journey remains `UNKNOWN` without that proof. Validated API input checks also do not authenticate caller-supplied histories, policy grants or file paths.
 
