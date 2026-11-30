@@ -149,8 +149,11 @@ class IntegratedStructuralChangeTests(unittest.TestCase):
     def test_signed_policy_and_approved_removal(self):
         r = self.check()
         self.assertEqual("VERIFIED_POLICY_AUTHORIZATIONS", r["policy_status"])
-        self.assertEqual("PASS_SCOPED", r["structural_status"])
-        self.assertEqual("UNKNOWN", r["verdict"])  # remote custody not proven
+        self.assertEqual("UNKNOWN", r["structural_status"])
+        self.assertEqual(
+            "SIGNED_REMOVAL_SCOPE_UNVERIFIED",
+            r["structural_results"]["received:" + self.event["event_id"]]["code"])
+        self.assertEqual("UNKNOWN", r["verdict"])  # exact scope and custody unproven
 
     def test_signed_policy_cannot_override_unapproved_specific_column(self):
         r = self.check(allowed_removed=set())
