@@ -7,6 +7,7 @@ probe cannot upgrade an unproven receiver custody claim.
 from .validation import compare_handoff_validated
 from .format_health import check_format_health
 from .xlsx_formula_integrity import check_xlsx_formulas
+from .xlsx_formula_headers import review_formula_headers
 from .media_format_health import check_png_health, check_wav_health
 from .pdf_fallback import observe_pdf_pages, compare_pdf_observations
 
@@ -128,4 +129,39 @@ def compare_handoff_with_format_health(plan, sent, received, *,
         result["formula_status"] = "PASS_SCOPED"
     elif result["formula_results"]:
         result["formula_status"] = "UNKNOWN"
+    # A calculated first-row header is not a verified column label.
+    # Inspect the cache as evidence only; formula preservation is handled
+    # separately by formula_results and cannot upgrade this UNKNOWN.
+    result["formula_header_results"] = {}
+    for aid in xlsx_ids:
+        requested = {
+            check["sheet_name"] for manifest in (sent, received)
+            for artifact in manifest.get("artifacts", [])
+            if artifact.get("artifact_id") == aid
+            for check in artifact.get("checks", {}).get("required_structure", [])
+            if check.get("check_type") == "xlsx_required_columns"
+        }
+        if not requested:
+            continue
+        source = sender_files.get(aid) if isinstance(sender_files, dict) else None
+        receiver = receiver_files.get(aid) if isinstance(receiver_files, dict) else None
+        for sheet in sorted(requested):
+            if source is None or receiver is None:
+                observation = {"status": "UNKNOWN",
+                               "code": "FORMULA_HEADER_OBSERVATION_UNAVAILABLE"}
+            else:
+                observation = review_formula_headers(
+                    source_file=source, receiver_file=receiver,
+                    sheet_name=sheet,
+                    formula_result=result["formula_results"].get(aid))
+            result["formula_header_results"][aid + ":" + sheet] = observation
+            if observation["status"] == "ALERT":
+                result["verdict"] = "ALERT"
+    if result["formula_header_results"]:
+        result["formula_header_status"] = (
+            "ALERT" if any(x["status"] == "ALERT"
+                           for x in result["formula_header_results"].values())
+            else "UNKNOWN" if any(x["status"] == "UNKNOWN"
+                                  for x in result["formula_header_results"].values())
+            else "PASS_SCOPED")
     return result
