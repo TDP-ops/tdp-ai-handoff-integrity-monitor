@@ -24,6 +24,10 @@ def compare_handoff_with_format_health(plan, sent, received, *,
            for f in result.get("findings", [])):
         result["format_status"] = "NOT_EVALUATED_INVALID_MANIFEST"
         return result
+    # After validating caller arguments, normalize only absent evidence maps.
+    # Preserve wrong-type inputs as INVALID_MANIFEST in the strict layer.
+    sender_files = {} if sender_files is None else sender_files
+    receiver_files = {} if receiver_files is None else receiver_files
     checks = []
     for role, manifest, file_map in (
             ("sender", sent, sender_files), ("receiver", received, receiver_files)):
