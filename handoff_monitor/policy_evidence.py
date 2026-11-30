@@ -17,12 +17,58 @@ FIELDS = frozenset((
     "run_id", "handoff_id", "contract_id", "contract_version",
     "step_id", "artifact_id", "event_type", "event_id",
 ))
+SCOPE_TYPES = frozenset(("removed_items", "docx_cells"))
+MAX_SIGNED_ITEMS = 1000
+
+
+def _valid_change_scope(value):
+    """Strict, canonical v2 item-level authorization; no implicit wildcards."""
+    if not isinstance(value, dict) or value.get("type") not in SCOPE_TYPES:
+        return False
+    if value["type"] == "removed_items":
+        if set(value) != {"type", "items"} or not isinstance(value["items"], list):
+            return False
+        items = value["items"]
+        return (0 < len(items) <= MAX_SIGNED_ITEMS
+                and all(isinstance(x, str) and 0 < len(x) <= 256 for x in items)
+                and items == sorted(set(items)))
+    if set(value) != {"type", "changes"} or not isinstance(value["changes"], list):
+        return False
+    changes = value["changes"]
+    if not (0 < len(changes) <= MAX_SIGNED_ITEMS):
+        return False
+    identities = []
+    for change in changes:
+        if (not isinstance(change, dict)
+                or set(change) != {"cell", "before", "after"}):
+            return False
+        key = change["cell"]
+        if not isinstance(key, str) or not 0 < len(key) <= 256:
+            return False
+        if any(x is not None and (not isinstance(x, str) or len(x) > 50000)
+               for x in (change["before"], change["after"])):
+            return False
+        if change["before"] == change["after"]:
+            return False
+        identities.append(key)
+    return identities == sorted(set(identities))
 
 
 def _payload(body):
-    if not isinstance(body, dict) or set(body) != FIELDS:
-        raise ValueError("Policy grant fields are invalid")
-    if body["version"] != "tdp-policy-grant-v1":
+    if not isinstance(body, dict):
+        raise ValueError("Policy grant body invalid")
+    version = body.get("version")
+    if version == "tdp-policy-grant-v1":
+        if set(body) != FIELDS:
+            raise ValueError("Policy grant fields are invalid")
+        domain = DOMAIN
+    elif version == "tdp-policy-grant-v2":
+        if (set(body) != FIELDS | {"change_scope"}
+                or body.get("event_type") != "modified"
+                or not _valid_change_scope(body["change_scope"])):
+            raise ValueError("Invalid signed change scope")
+        domain = b"TDP-POLICY-GRANT-V2\\x00"
+    else:
         raise ValueError("Unsupported policy grant version")
     for name in FIELDS - {"version", "event_type"}:
         value = body[name]
@@ -30,14 +76,15 @@ def _payload(body):
             raise ValueError("Invalid policy grant identifier: " + name)
     if body["event_type"] not in ACTIONS:
         raise ValueError("Unsupported policy grant action")
-    return DOMAIN + json.dumps(
+    return domain + json.dumps(
         body, sort_keys=True, separators=(",", ":"),
         ensure_ascii=True, allow_nan=False).encode("ascii")
 
 
 def sign_policy_grant(*, private_key, issuer_id, key_id, policy_ref,
                       run_id, handoff_id, contract_id, contract_version,
-                      step_id, artifact_id, event_type, event_id):
+                      step_id, artifact_id, event_type, event_id,
+                      change_scope=None):
     """Run only within the authorized policy issuer's trust domain."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     if not isinstance(private_key, Ed25519PrivateKey):
@@ -50,6 +97,9 @@ def sign_policy_grant(*, private_key, issuer_id, key_id, policy_ref,
         contract_version=contract_version, step_id=step_id,
         artifact_id=artifact_id, event_type=event_type, event_id=event_id,
     )
+    if change_scope is not None:
+        body["version"] = "tdp-policy-grant-v2"
+        body["change_scope"] = change_scope
     signature = private_key.sign(_payload(body))
     return {"body": body, "signature": base64.b64encode(signature).decode("ascii")}
 
@@ -120,7 +170,8 @@ def verify_policy_grant(grant, *, trusted_issuer_keys, issuer_policy_scope,
             "grant_id": body["grant_id"],
             "policy_ref": body["policy_ref"],
             "event_type": body["event_type"],
-            "artifact_id": body["artifact_id"]}
+            "artifact_id": body["artifact_id"],
+            "change_scope": body.get("change_scope")}
 
 
 def verify_event_policy_authorization(
