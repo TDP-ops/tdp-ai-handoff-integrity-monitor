@@ -7,6 +7,7 @@ and decoded page-stream identity; not visual equivalence or remote custody.
 import hashlib
 import io
 import re
+import zlib
 from pathlib import Path
 
 MAX_PDF_BYTES = 8 * 1024 * 1024
@@ -119,9 +120,30 @@ def observe_pdf_pages(path):
             if content is None:
                 data = b""
             else:
+                # pypdf can tolerate malformed Flate streams. A successful
+                # get_data() alone is not proof that decoding was complete.
+                # Check the original compressed bytes with strict zlib EOF.
+                filters = content.get("/Filter")
+                if filters is not None:
+                    if str(filters) != "/FlateDecode":
+                        return _report("UNKNOWN", "PDF_FILTER_UNSUPPORTED")
+                    encoded = getattr(content, "_data", None)
+                    if not isinstance(encoded, bytes):
+                        return _report("UNKNOWN", "PDF_ENCODED_STREAM_UNOBSERVABLE")
+                    try:
+                        decoder = zlib.decompressobj()
+                        verified = decoder.decompress(encoded, MAX_DECODED_PAGE + 1)
+                        if (not decoder.eof or decoder.unused_data
+                                or decoder.unconsumed_tail or decoder.flush()
+                                or len(verified) > MAX_DECODED_PAGE):
+                            return _report("UNKNOWN", "PDF_FLATE_STREAM_UNVERIFIABLE")
+                    except zlib.error:
+                        return _report("ALERT", "PDF_FLATE_STREAM_INVALID")
                 data = content.get_data()
                 if not isinstance(data, bytes):
                     return _report("UNKNOWN", "PDF_CONTENT_NOT_COMPARABLE")
+                if filters is not None and verified != data:
+                    return _report("UNKNOWN", "PDF_FLATE_DECODER_DISAGREEMENT")
             total += len(data)
             if len(data) > MAX_DECODED_PAGE or total > MAX_DECODED_TOTAL:
                 return _report("UNKNOWN", "PDF_DECODED_CONTENT_EXCEEDS_LIMIT")
