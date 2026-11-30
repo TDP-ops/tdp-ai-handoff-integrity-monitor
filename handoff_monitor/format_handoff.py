@@ -10,6 +10,7 @@ from .xlsx_formula_integrity import check_xlsx_formulas
 from .xlsx_formula_headers import review_formula_headers
 from .media_format_health import check_png_health, check_wav_health
 from .pdf_fallback import observe_pdf_pages, compare_pdf_observations
+from .docx_ordered_body import compare_docx_bodies
 
 
 def compare_handoff_with_format_health(plan, sent, received, *,
@@ -100,6 +101,40 @@ def compare_handoff_with_format_health(plan, sent, received, *,
         result["pdf_status"] = "PASS_SCOPED"
     elif result["pdf_results"]:
         result["pdf_status"] = "UNKNOWN"
+    # Opt-in ordered DOCX body evidence: paragraphs and simple tables in
+    # original sequence. Never replace the legacy paragraph extractor ID.
+    result["docx_ordered_results"] = {}
+    docx_ids = sorted({
+        a["artifact_id"] for event in (sent, received)
+        for a in event.get("artifacts", []) if a.get("kind") == "docx"
+    })
+    for aid in docx_ids:
+        source = sender_files.get(aid) if isinstance(sender_files, dict) else None
+        receiver = receiver_files.get(aid) if isinstance(receiver_files, dict) else None
+        if source is None or receiver is None:
+            observation = {"status": "UNKNOWN",
+                           "code": "DOCX_ORDERED_BODY_EVIDENCE_MISSING"}
+        else:
+            sender_item = next((a for a in sent.get("artifacts", [])
+                                if a["artifact_id"] == aid), None)
+            receiver_item = next((a for a in received.get("artifacts", [])
+                                  if a["artifact_id"] == aid), None)
+            exact = bool(sender_item and receiver_item
+                         and sender_item.get("checks", {}).get("exact_bytes") is True
+                         and receiver_item.get("checks", {}).get("exact_bytes") is True)
+            observation = compare_docx_bodies(
+                source_file=source, receiver_file=receiver,
+                require_exact_body=exact)
+        result["docx_ordered_results"][aid] = observation
+        if observation["status"] == "ALERT":
+            result["verdict"] = "ALERT"
+    if docx_ids:
+        result["docx_ordered_status"] = (
+            "ALERT" if any(x["status"] == "ALERT"
+                           for x in result["docx_ordered_results"].values())
+            else "UNKNOWN" if any(x["status"] == "UNKNOWN"
+                                  for x in result["docx_ordered_results"].values())
+            else "PASS_SCOPED")
     # Only verified observed XLSX bytes are compared; an explicit check can
     # report formula corruption without recalculating workbook expressions.
     xlsx_ids = sorted({
