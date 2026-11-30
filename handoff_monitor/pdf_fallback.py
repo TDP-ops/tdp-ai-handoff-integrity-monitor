@@ -116,34 +116,44 @@ def observe_pdf_pages(path):
         total = 0
         for index in range(count):
             page = pages[index]
-            content = page.get_contents()
-            if content is None:
+            # get_contents() returns an already-decoded ContentStream in
+            # pypdf 5.9.0. Inspect the original PDF stream instead: its
+            # compressed bytes and /Filter declaration must be checked first.
+            try:
+                raw_content = page.raw_get("/Contents")
+            except KeyError:
+                raw_content = None
+            if raw_content is None:
                 data = b""
             else:
-                # pypdf can tolerate malformed Flate streams. A successful
-                # get_data() alone is not proof that decoding was complete.
-                # Check the original compressed bytes with strict zlib EOF.
-                filters = content.get("/Filter")
-                if filters is not None:
-                    if str(filters) != "/FlateDecode":
-                        return _report("UNKNOWN", "PDF_FILTER_UNSUPPORTED")
-                    encoded = getattr(content, "_data", None)
+                stream_object = raw_content.get_object()
+                # Arrays/multiple page streams need an explicit separately
+                # versioned representation; do not claim scoped fidelity.
+                if not hasattr(stream_object, "get_data"):
+                    return _report("UNKNOWN", "PDF_CONTENT_LAYOUT_UNSUPPORTED")
+                filter_name = stream_object.get("/Filter")
+                if filter_name is None:
+                    data = stream_object.get_data()
+                elif str(filter_name) == "/FlateDecode":
+                    encoded = getattr(stream_object, "_data", None)
                     if not isinstance(encoded, bytes):
                         return _report("UNKNOWN", "PDF_ENCODED_STREAM_UNOBSERVABLE")
                     try:
                         decoder = zlib.decompressobj()
-                        verified = decoder.decompress(encoded, MAX_DECODED_PAGE + 1)
+                        data = decoder.decompress(encoded, MAX_DECODED_PAGE + 1)
+                        if len(data) > MAX_DECODED_PAGE:
+                            return _report("UNKNOWN", "PDF_DECODED_CONTENT_EXCEEDS_LIMIT")
                         if (not decoder.eof or decoder.unused_data
-                                or decoder.unconsumed_tail or decoder.flush()
-                                or len(verified) > MAX_DECODED_PAGE):
+                                or decoder.unconsumed_tail or decoder.flush()):
                             return _report("UNKNOWN", "PDF_FLATE_STREAM_UNVERIFIABLE")
                     except zlib.error:
                         return _report("ALERT", "PDF_FLATE_STREAM_INVALID")
-                data = content.get_data()
+                    if data != stream_object.get_data():
+                        return _report("UNKNOWN", "PDF_FLATE_DECODER_DISAGREEMENT")
+                else:
+                    return _report("UNKNOWN", "PDF_FILTER_UNSUPPORTED")
                 if not isinstance(data, bytes):
                     return _report("UNKNOWN", "PDF_CONTENT_NOT_COMPARABLE")
-                if filters is not None and verified != data:
-                    return _report("UNKNOWN", "PDF_FLATE_DECODER_DISAGREEMENT")
             total += len(data)
             if len(data) > MAX_DECODED_PAGE or total > MAX_DECODED_TOTAL:
                 return _report("UNKNOWN", "PDF_DECODED_CONTENT_EXCEEDS_LIMIT")
