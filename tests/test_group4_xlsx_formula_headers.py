@@ -29,9 +29,10 @@ def workbook_with_formula_header(formula='CONCAT("record","_id")',
                 data = src.read(member)
                 if member == "xl/worksheets/sheet1.xml":
                     text = data.decode("utf-8")
-                    text = text.replace("<sheetData/>",
-                                        '<sheetData><row r="1">' +
-                                        header + "</row></sheetData>")
+                    start = text.index("<sheetData>")
+                    end = text.index("</sheetData>", start) + len("</sheetData>")
+                    text = (text[:start] + '<sheetData><row r="1">' +
+                            header + "</row></sheetData>" + text[end:])
                     data = text.encode("utf-8")
                 dst.writestr(member, data)
     return output.getvalue()
