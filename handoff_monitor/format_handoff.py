@@ -8,6 +8,7 @@ from .validation import compare_handoff_validated
 from .format_health import check_format_health
 from .xlsx_formula_integrity import check_xlsx_formulas
 from .media_format_health import check_png_health, check_wav_health
+from .pdf_fallback import observe_pdf_pages, compare_pdf_observations
 
 
 def compare_handoff_with_format_health(plan, sent, received, *,
@@ -27,7 +28,7 @@ def compare_handoff_with_format_health(plan, sent, received, *,
         for artifact in manifest.get("artifacts", []):
             aid = artifact["artifact_id"]
             kind = artifact.get("kind")
-            if kind not in ("csv", "json", "xlsx", "image", "audio", "db_schema", "text"):
+            if kind not in ("csv", "json", "xlsx", "image", "audio", "db_schema", "text", "pdf"):
                 continue
             path = file_map.get(aid) if isinstance(file_map, dict) else None
             if path is None:
@@ -37,6 +38,8 @@ def compare_handoff_with_format_health(plan, sent, received, *,
                     check = check_png_health(path)
                 elif kind == "audio":
                     check = check_wav_health(path)
+                elif kind == "pdf":
+                    check = observe_pdf_pages(path)
                 else:
                     check = check_format_health(kind=kind, file_path=path)
             result["format_results"][role + ":" + aid] = check
@@ -72,6 +75,30 @@ def compare_handoff_with_format_health(plan, sent, received, *,
         else:
             scope = "DEFECT_ORIGIN_NOT_DETERMINABLE"
         result["media_defect_observations"][aid] = scope
+    # PDF decoded page-stream checks are scoped diagnostics and cannot prove
+    # rendered equivalence. Unsupported complexity is an explicit UNKNOWN.
+    result["pdf_results"] = {}
+    pdf_ids = sorted({
+        a["artifact_id"] for event in (sent, received)
+        for a in event.get("artifacts", []) if a.get("kind") == "pdf"
+    })
+    for aid in pdf_ids:
+        left = sender_files.get(aid) if isinstance(sender_files, dict) else None
+        right = receiver_files.get(aid) if isinstance(receiver_files, dict) else None
+        if left is None or right is None:
+            observation = {"status": "UNKNOWN", "code": "PDF_EVIDENCE_MISSING"}
+        else:
+            observation = compare_pdf_observations(left, right)
+        result["pdf_results"][aid] = observation
+        if observation["status"] == "ALERT":
+            result["verdict"] = "ALERT"
+    if any(o["status"] == "ALERT" for o in result["pdf_results"].values()):
+        result["pdf_status"] = "ALERT"
+    elif result["pdf_results"] and all(
+            o["status"] == "PASS_SCOPED" for o in result["pdf_results"].values()):
+        result["pdf_status"] = "PASS_SCOPED"
+    elif result["pdf_results"]:
+        result["pdf_status"] = "UNKNOWN"
     # Only verified observed XLSX bytes are compared; an explicit check can
     # report formula corruption without recalculating workbook expressions.
     xlsx_ids = sorted({
