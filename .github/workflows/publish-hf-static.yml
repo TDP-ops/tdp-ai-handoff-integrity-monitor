@@ -40,11 +40,12 @@ jobs:
           .venv/bin/python -m pip install 'jsonschema==4.23.0'
           .venv/bin/python -m pip install -r requirements-image-ssim.txt
           .venv/bin/python -m pip install -r requirements-receiver-evidence.txt
+          .venv/bin/python -m pip install -r requirements-pdf-fallback.txt
       - name: Gate publication on all local tests
         run: .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
       - name: Build allowlisted static Space
         run: .venv/bin/python scripts/build_lot6_demo.py
-      - name: Publish only the three reviewed public files to preexisting Space
+      - name: Publish only the four reviewed public files to preexisting Space
         env:
           HF_SPACE: ${{ vars.HF_SPACE }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -57,14 +58,14 @@ jobs:
           space = os.environ["HF_SPACE"]
           published = Path("demo/dist")
           names = sorted(path.name for path in published.iterdir())
-          assert names == ["README.md", "index.html", "report.json"], names
+          assert names == ["README.md", "comparison.json", "index.html", "report.json"], names
           api = HfApi(token=os.environ["HF_TOKEN"])
           api.repo_info(repo_id=space, repo_type="space")  # Must already exist.
           api.upload_folder(
               repo_id=space,
               repo_type="space",
               folder_path=str(published),
-              allow_patterns=["README.md", "index.html", "report.json"],
+              allow_patterns=["README.md", "comparison.json", "index.html", "report.json"],
               commit_message="Publish synthetic TDP AI Handoff Integrity Monitor demo",
           )
           print("Published reviewed static files to the configured Hugging Face Space.")
