@@ -40,10 +40,17 @@ def compare_handoff_with_summary_validated(plan, sent, received, *, summary_revi
     return validated(plan, sent, received, summary_review=summary_review, **kwargs)
 
 
-def compare_journey_complete_validated(plan, handoffs, *, file_evidence=None):
-    """Recommended validated multi-hop journey plus per-edge format checks."""
+def compare_journey_complete_validated(
+        plan, handoffs, *, file_evidence=None,
+        outcome_reports_by_handoff=None, receiver_registry=None,
+        receiver_ids_by_handoff=None):
+    """Validated multi-hop format and optional signed receiver observations."""
     from .journey_complete import compare_journey_complete_validated as validated
-    return validated(plan, handoffs, file_evidence=file_evidence)
+    return validated(
+        plan, handoffs, file_evidence=file_evidence,
+        outcome_reports_by_handoff=outcome_reports_by_handoff,
+        receiver_registry=receiver_registry,
+        receiver_ids_by_handoff=receiver_ids_by_handoff)
 
 
 def compare_journey_validated(plan, handoffs, *, file_evidence=None):
