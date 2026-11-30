@@ -245,10 +245,16 @@ def check_structure(kind, checks, sender_path, receiver_path, artifact_id):
                                           role + " XLSX missing columns: " +
                                           ", ".join(sorted(missing))))
             elif typ == "text_required_segment_sha256":
-                from .text_structure import TEXT_EXTRACTOR_ID, text_line_hash
-                if check["extractor_id"] != TEXT_EXTRACTOR_ID:
+                from .text_structure import text_line_hash
+                from .extractor_registry import check_extractor
+                registry = check_extractor(
+                    kind="text", check_type=typ,
+                    extractor_id=check["extractor_id"])
+                if registry["status"] != "APPROVED":
                     issues.append(finding("UNVERIFIABLE", "UNKNOWN", artifact_id,
                                           "Text extractor ID not supported"))
+                    issues.append(finding(registry["code"], "UNKNOWN", artifact_id,
+                                          "text extractor rejected by pinned registry"))
                     continue
                 try:
                     observed = text_line_hash(path, check["segment_locator"])
@@ -260,10 +266,16 @@ def check_structure(kind, checks, sender_path, receiver_path, artifact_id):
                     issues.append(finding("MISSING_REQUIRED_RULE", "ALERT", artifact_id,
                                           role + " required text segment absent or modified"))
             elif typ == "docx_required_paragraph_sha256":
-                from .docx_structure import DOCX_EXTRACTOR_ID, docx_paragraph_hash
-                if check["extractor_id"] != DOCX_EXTRACTOR_ID:
+                from .docx_structure import docx_paragraph_hash
+                from .extractor_registry import check_extractor
+                registry = check_extractor(
+                    kind="docx", check_type=typ,
+                    extractor_id=check["extractor_id"])
+                if registry["status"] != "APPROVED":
                     issues.append(finding("UNVERIFIABLE", "UNKNOWN", artifact_id,
                                           "DOCX extractor ID not supported"))
+                    issues.append(finding(registry["code"], "UNKNOWN", artifact_id,
+                                          "docx extractor rejected by pinned registry"))
                     continue
                 try:
                     observed = docx_paragraph_hash(path, check["paragraph_index"])
@@ -288,10 +300,16 @@ def check_structure(kind, checks, sender_path, receiver_path, artifact_id):
                     issues.append(finding("MISSING_REQUIRED_RULE", "ALERT", artifact_id,
                                           role + " SQLite required schema rule not satisfied"))
             elif typ == "pdf_required_page_sha256":
-                from .pdf_structure import PDF_PAGE_EXTRACTOR_ID, pdf_page_hash
-                if check["extractor_id"] != PDF_PAGE_EXTRACTOR_ID:
+                from .pdf_structure import pdf_page_hash
+                from .extractor_registry import check_extractor
+                registry = check_extractor(
+                    kind="pdf", check_type=typ,
+                    extractor_id=check["extractor_id"])
+                if registry["status"] != "APPROVED":
                     issues.append(finding("UNVERIFIABLE", "UNKNOWN", artifact_id,
                                           "PDF page extractor ID not supported"))
+                    issues.append(finding(registry["code"], "UNKNOWN", artifact_id,
+                                          "pdf extractor rejected by pinned registry"))
                     continue
                 try:
                     observed = pdf_page_hash(path, check["page_index"])
