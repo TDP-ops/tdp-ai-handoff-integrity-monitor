@@ -39,6 +39,20 @@ journey = compare_journey_complete_validated(
     file_evidence=evidence_by_handoff_id)
 ```
 
+For verified per-hop receiver-local outcomes, the same recommended journey
+entrypoint also accepts opt-in `outcome_reports_by_handoff` (signed reports
+keyed by handoff ID and artifact ID), `receiver_registry` (verifier-owned
+trusted keys/replay protection) and `receiver_ids_by_handoff` (expected B/C
+identity separately pinned for each hop). It reuses
+`compare_handoff_with_custody` without replacing existing receiver checks.
+`receiver_edge_results[handoff_id].delivery_status` is `RECEIVED` when
+B signed matching observed local bytes, `NOT_RECEIVED` when B signed
+that the file was absent, `RECEIVER_FAILURE` for a distinct verified
+failure, or `UNKNOWN` without sufficient verified evidence. The aggregate
+`receiver_journey_status` summarizes these statuses. These are statements
+about B's signed **local observation**; they do not independently prove
+physical remote transport or upgrade global journey verdict to `PASS`.
+
 `compare_handoff_complete_validated` runs the validated core comparator plus
 scoped local diagnostics for supported formats, including PDF, DOCX and XLSX;
 a verified format defect may trigger `ALERT`, but a scoped check cannot
