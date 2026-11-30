@@ -22,11 +22,31 @@ A deterministic integrity monitor for multi-agent AI handoffs. Its objective is 
 Schema-first public Python entrypoints (recommended for untrusted manifest input):
 
 ```python
-from handoff_monitor import compare_handoff_validated, compare_journey_validated
+from handoff_monitor import (
+    compare_handoff_complete_validated,
+    compare_journey_validated,
+)
 
-single = compare_handoff_validated(plan, sent, received)
-journey = compare_journey_validated(plan, [{"sent": sent, "received": received}])
+# Preferred single-hop entrypoint: local integrity + available format checks.
+single = compare_handoff_complete_validated(
+    plan, sent, received,
+    sender_files=sender_paths, receiver_files=receiver_paths)
+
+# Multi-hop currently uses the separately scoped historical edge comparator.
+journey = compare_journey_validated(
+    plan, [{"sent": sent, "received": received}])
 ```
+
+`compare_handoff_complete_validated` runs the validated core comparator plus
+scoped local diagnostics for supported formats, including PDF, DOCX and XLSX;
+a verified format defect may trigger `ALERT`, but a scoped check cannot
+authenticate remote receipt or turn missing evidence into `PASS`.
+`compare_handoff_with_custody` now uses this enriched single-hop evaluation
+before considering signed receiver evidence. Historical
+`compare_handoff_validated`, journey linear/DAG validation, benchmarking
+and independent signed-policy workflows retain their own semantics; they are
+**not silently migrated**. These still require explicit integration and
+independent acceptance tests if unified checks are desired.
 
 `jsonschema==4.23.0` is required to call these validated entrypoints (installed by the repository CI). `compare_handoff` and `compare_journey` remain available for callers that separately enforce the canonical schema; **do not use them directly with untrusted manifests**. The `PASS` verdict of a local single-handoff byte check is not proof of independent remote receiver custody, and a coherent multi-hop journey remains `UNKNOWN` without that proof. Validated API input checks also do not authenticate caller-supplied histories, policy grants or file paths.
 
