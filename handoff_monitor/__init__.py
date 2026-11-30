@@ -40,6 +40,12 @@ def compare_handoff_with_summary_validated(plan, sent, received, *, summary_revi
     return validated(plan, sent, received, summary_review=summary_review, **kwargs)
 
 
+def compare_journey_complete_validated(plan, handoffs, *, file_evidence=None):
+    """Recommended validated multi-hop journey plus per-edge format checks."""
+    from .journey_complete import compare_journey_complete_validated as validated
+    return validated(plan, handoffs, file_evidence=file_evidence)
+
+
 def compare_journey_validated(plan, handoffs, *, file_evidence=None):
     """Schema-first linear journey comparison (requires jsonschema)."""
     from .validation import compare_journey_validated as validated
@@ -49,6 +55,6 @@ def compare_journey_validated(plan, handoffs, *, file_evidence=None):
 __all__ = [
     "compare_handoff_validated", "compare_handoff_complete_validated",
     "compare_handoff_with_summary_validated",
-    "compare_journey_validated",
+    "compare_journey_validated", "compare_journey_complete_validated",
     "compare_handoff", "compare_journey", "digest_file",
 ]
