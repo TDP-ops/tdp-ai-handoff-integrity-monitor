@@ -27,7 +27,7 @@ def compare_handoff_with_format_health(plan, sent, received, *,
         for artifact in manifest.get("artifacts", []):
             aid = artifact["artifact_id"]
             kind = artifact.get("kind")
-            if kind not in ("csv", "json", "xlsx", "image", "audio"):
+            if kind not in ("csv", "json", "xlsx", "image", "audio", "db_schema", "text"):
                 continue
             path = file_map.get(aid) if isinstance(file_map, dict) else None
             if path is None:
