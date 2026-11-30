@@ -146,6 +146,17 @@ def compare_handoff_with_policy_validated(
                     output["structural_results"][name] = review_structural_removals(
                         authorized=output["policy_results"].get(name, {"status": "UNKNOWN"}),
                         **data)
+                    # The v1 signature approves the modified event, not an
+                    # exact list of removed items. A caller-provided allowlist
+                    # must not be promoted to signed item-level approval.
+                    review_result = output["structural_results"][name]
+                    if (review_result["status"] == "PASS_SCOPED"
+                            and review_result.get("removed")):
+                        output["structural_results"][name] = {
+                            **review_result,
+                            "status": "UNKNOWN",
+                            "code": "SIGNED_REMOVAL_SCOPE_UNVERIFIED",
+                        }
                 except (TypeError, ValueError):
                     output["structural_results"][name] = {
                         "status": "ALERT", "code": "INVALID_STRUCTURAL_REVIEW"}
@@ -189,6 +200,17 @@ def compare_handoff_with_policy_validated(
                     output["table_results"][name] = review_docx_tables(
                         authorized=output["policy_results"].get(
                             name, {"status": "UNKNOWN"}), **data)
+                    # The signed v1 event grant contains no cell IDs or
+                    # before/after values. Never certify a caller-provided
+                    # allowlist as cryptographically approved specific edits.
+                    review_result = output["table_results"][name]
+                    if (review_result["status"] == "PASS_SCOPED"
+                            and review_result.get("changed")):
+                        output["table_results"][name] = {
+                            **review_result,
+                            "status": "UNKNOWN",
+                            "code": "SIGNED_TABLE_CHANGE_SCOPE_UNVERIFIED",
+                        }
                 except (TypeError, ValueError):
                     output["table_results"][name] = {
                         "status": "ALERT", "code": "INVALID_TABLE_REVIEW"}
