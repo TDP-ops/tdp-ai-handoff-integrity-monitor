@@ -48,6 +48,7 @@ jobs:
       - name: Prepare cryptographic adapter
         run: |
           python3 -m venv .venv
+          .venv/bin/python -m pip install 'jsonschema==4.23.0'
           .venv/bin/python -m pip install -r requirements-receiver-evidence.txt
       - name: Observe receiver file and sign four independent cases
         run: .venv/bin/python scripts/lot5_ci_transfer.py receiver
@@ -87,6 +88,7 @@ jobs:
       - name: Prepare signature verifier
         run: |
           python3 -m venv .venv
+          .venv/bin/python -m pip install 'jsonschema==4.23.0'
           .venv/bin/python -m pip install -r requirements-receiver-evidence.txt
       - name: Verify received bytes, missing/changed data, forged evidence and replay
         run: .venv/bin/python scripts/lot5_ci_transfer.py verifier
