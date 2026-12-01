@@ -98,12 +98,38 @@ def build():
     OUTPUT.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(SRC / "index.html", OUTPUT / "index.html")
     shutil.copyfile(ROOT / "demo" / "space-README.md", OUTPUT / "README.md")
+    # Public view is aggregate-only: detailed scenarios never leave CI.
+    # The two public files deliberately keep their existing names, so a
+    # subsequent manual upload replaces previously detailed versions.
+    public_report = {
+        "schema_version": 2,
+        "scope": "synthetic_local_evaluation",
+        "source_commit": dataset["source_commit"],
+        "total_cases": dataset["total_cases"],
+        "counts": {
+            "detected_violations": dataset["counts"]["TP"],
+            "verified_local_matches": dataset["counts"]["TN"],
+            "evidence_unavailable": dataset["counts"]["abstentions_unscored"],
+        },
+    }
+    public_comparison = {
+        "schema_version": 2,
+        "scope": "targeted_synthetic_replay_with_additional_local_evidence",
+        "tested_cases": comparison["replayed_unknown_cases"],
+        "confirmed_format_defects": comparison["unknown_to_alert"],
+        "unverified_to_pass": comparison["unknown_to_pass"],
+        "other_historical_abstentions_not_retested": comparison["unknown_not_replayed"],
+    }
     (OUTPUT / "report.json").write_text(
-        json.dumps(dataset, indent=2, ensure_ascii=True, sort_keys=True) + "\n",
+        json.dumps(public_report, indent=2, sort_keys=True) + "\n",
         encoding="utf-8")
     (OUTPUT / "comparison.json").write_text(
-        json.dumps(comparison, indent=2, ensure_ascii=True, sort_keys=True) + "\n",
+        json.dumps(public_comparison, indent=2, sort_keys=True) + "\n",
         encoding="utf-8")
+    # No case identifiers, individual codes, snippets or private traces.
+    if ("cases" in public_report or "scenarios" in public_comparison
+            or len(list(OUTPUT.iterdir())) != 4):
+        raise ValueError("Unexpected public export content")
     if ((OUTPUT / "report.json").stat().st_size > 100_000
             or (OUTPUT / "comparison.json").stat().st_size > 30_000):
         raise ValueError("Unexpected demo report size")
