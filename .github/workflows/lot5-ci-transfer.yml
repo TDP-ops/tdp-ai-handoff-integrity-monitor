@@ -106,16 +106,16 @@ jobs:
           set -euo pipefail
           gh --version
           for report in lot5-transfer/published-receiver/*.report.json; do
-            gh attestation verify "$report" \\
-              --repo "$GITHUB_REPOSITORY" \\
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/lot5-ci-transfer.yml" \\
+            gh attestation verify "$report" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/lot5-ci-transfer.yml" \
               --deny-self-hosted-runners
           done
           mkdir -p /tmp/tdp-tampered
           cp lot5-transfer/published-receiver/received.report.json /tmp/tdp-tampered/received.report.json
           printf ' ' >> /tmp/tdp-tampered/received.report.json
-          if gh attestation verify /tmp/tdp-tampered/received.report.json \\
-              --repo "$GITHUB_REPOSITORY" \\
+          if gh attestation verify /tmp/tdp-tampered/received.report.json \
+              --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/lot5-ci-transfer.yml"; then
             echo "::error::Tampered report unexpectedly accepted by provenance verifier"
             exit 1
