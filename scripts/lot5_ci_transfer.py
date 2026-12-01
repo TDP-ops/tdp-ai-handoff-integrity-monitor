@@ -1,0 +1,186 @@
+"""Manual Lot 5 GitHub Actions transfer across separate hosted runners.
+
+Synthetic-only evaluation. Receiver key lives exclusively in B runner memory/files.
+The verifier's test key pin is derived from the transmitted public key: therefore
+this does NOT authenticate an independent real-world receiver identity.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+CASES = ("received", "modified", "missing", "truncated")
+RUN_ID = "RUN-LOT5-CI-SYNTHETIC"
+ARTIFACT_ID = "ART-LOT5-001"
+RECEIVER_ID = "B-CI"
+KEY_ID = "K-CI"
+
+
+def _write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _invoke(*args, expected_rc=0):
+    proc = subprocess.run(
+        [sys.executable, "-m", "handoff_monitor.receiver_cli", *map(str, args)],
+        capture_output=True, text=True, timeout=30, check=False)
+    if proc.returncode != expected_rc:
+        raise AssertionError(
+            f"receiver_cli returned {proc.returncode}, expected {expected_rc}: "
+            f"{proc.stderr[:300]}")
+    return json.loads(proc.stdout if proc.stdout.strip() else proc.stderr)
+
+
+def sender(root):
+    output = root / "sender"
+    output.mkdir(parents=True, exist_ok=True)
+    raw = b"TDP LOT5 synthetic sender data; no clients, secrets, or production artifacts.\n"
+    (output / "observed.bin").write_bytes(raw)
+    sha = hashlib.sha256(raw).hexdigest()
+    for name in CASES:
+        _write(output / f"{name}.expected.json", {
+            "run_id": RUN_ID, "handoff_id": f"HD-{name.upper()}",
+            "artifact_id": ARTIFACT_ID,
+            "expected_sha256": sha, "expected_size": len(raw),
+        })
+    print("A: sender synthetic package prepared and hashed")
+
+
+def receiver(root):
+    source = root / "sender"
+    output = root / "receiver"
+    output.mkdir(parents=True, exist_ok=True)
+    raw = (source / "observed.bin").read_bytes()
+    key_path, pub_path = output / "private.key", output / "public.key"
+    init = _invoke("receiver-init", "--private-key", key_path, "--public-key", pub_path)
+    assert init["status"] == "RECEIVER_KEY_CREATED"
+    for name in CASES:
+        observed = output / (name + ".bin")
+        if name == "received":
+            observed.write_bytes(raw)
+        elif name == "modified":
+            observed.write_bytes(bytes([raw[0] ^ 0x01]) + raw[1:])
+        elif name == "truncated":
+            observed.write_bytes(raw[:-4])
+        # Missing case intentionally does not create a receiver-side file.
+        result = _invoke("receiver-report", "--private-key", key_path,
+                         "--expected", source / f"{name}.expected.json",
+                         "--file", observed, "--receiver-id", RECEIVER_ID,
+                         "--key-id", KEY_ID,
+                         "--output", output / f"{name}.report.json")
+        assert result["status"] == "REPORT_SIGNED", result
+        print(f"B: {name} => {result['local_status']} / {result['code']}")
+    # The private key never belongs in an artifact: copy only safe files.
+    public = root / "published-receiver"
+    public.mkdir(parents=True, exist_ok=True)
+    (public / "public.key").write_bytes(pub_path.read_bytes())
+    for name in CASES:
+        (public / f"{name}.report.json").write_bytes(
+            (output / f"{name}.report.json").read_bytes())
+    assert sorted(p.name for p in public.iterdir()) == [
+        "missing.report.json", "modified.report.json", "public.key",
+        "received.report.json", "truncated.report.json",
+    ]
+    print("B: only public key and signed outcomes prepared for transfer")
+
+
+def verifier(root):
+    source = root / "sender"
+    received = root / "published-receiver"
+    own = root / "verifier"
+    own.mkdir(parents=True, exist_ok=True)
+    public = received / "public.key"
+    assert public.stat().st_size == 32
+    # Mechanism-only synthetic pin: not independently authenticated identity.
+    pin = hashlib.sha256(public.read_bytes()).hexdigest()
+    db = own / "trust.sqlite"
+    wrong = _invoke("verifier-enroll", "--registry", db, "--public-key", public,
+                    "--receiver-id", RECEIVER_ID, "--key-id", KEY_ID,
+                    "--approved-fingerprint", "0" * 64, expected_rc=2)
+    assert wrong["status"] == "ERROR", wrong
+    enrolled = _invoke("verifier-enroll", "--registry", db, "--public-key", public,
+                       "--receiver-id", RECEIVER_ID, "--key-id", KEY_ID,
+                       "--approved-fingerprint", pin)
+    assert enrolled["status"] == "PINNED_KEY_ENROLLED"
+    expected_outcomes = {
+        "received": ("VERIFIED_LOCAL_RECEIPT", "RECEIVED_VERIFIED_LOCALLY"),
+        "modified": ("ALERT", "INTEGRITY_MISMATCH"),
+        "missing": ("ALERT", "NOT_RECEIVED"),
+        "truncated": ("ALERT", "INCOMPLETE"),
+    }
+    for name, target in expected_outcomes.items():
+        verified = _invoke("verifier-check-report",
+                           "--registry", db,
+                           "--report", received / f"{name}.report.json",
+                           "--expected", source / f"{name}.expected.json",
+                           "--receiver-id", RECEIVER_ID, "--key-id", KEY_ID,
+                           expected_rc=0 if target[0] == "VERIFIED_LOCAL_RECEIPT" else 1)
+        assert (verified["status"], verified.get("code")) == target, (name, verified)
+        print(f"V: {name} => {verified['status']} / {verified['code']}")
+
+    replay = _invoke("verifier-check-report", "--registry", db,
+                     "--report", received / "received.report.json",
+                     "--expected", source / "received.expected.json",
+                     "--receiver-id", RECEIVER_ID, "--key-id", KEY_ID,
+                     expected_rc=1)
+    assert (replay["status"], replay.get("reason")) == ("ALERT", "report_replay"), replay
+    print("V: replay => ALERT")
+
+    # Independent expected-context mismatch: a valid signature does not override it.
+    changed_context = _read(source / "modified.expected.json")
+    changed_context["handoff_id"] = "HD-WRONG-CONTEXT"
+    _write(own / "wrong.expected.json", changed_context)
+    wrong_context = _invoke("verifier-check-report", "--registry", db,
+                            "--report", received / "modified.report.json",
+                            "--expected", own / "wrong.expected.json",
+                            "--receiver-id", RECEIVER_ID, "--key-id", KEY_ID,
+                            expected_rc=1)
+    assert (wrong_context["status"], wrong_context.get("reason")) == (
+        "ALERT", "context_mismatch"), wrong_context
+    print("V: wrong expected context => ALERT")
+
+    tampered = _read(received / "received.report.json")
+    sig = base64.b64decode(tampered["signature"], validate=True)
+    tampered["signature"] = base64.b64encode(
+        bytes([sig[0] ^ 1]) + sig[1:]).decode("ascii")
+    _write(own / "tampered.report.json", tampered)
+    forged = _invoke("verifier-check-report", "--registry", db,
+                     "--report", own / "tampered.report.json",
+                     "--expected", source / "received.expected.json",
+                     "--receiver-id", RECEIVER_ID, "--key-id", KEY_ID,
+                     expected_rc=1)
+    assert (forged["status"], forged.get("reason")) == (
+        "ALERT", "invalid_signature"), forged
+    print("V: forged signature => ALERT")
+    from handoff_monitor.receiver_registry import ReceiverTrustRegistry
+    ReceiverTrustRegistry(db).revoke_key(receiver_id=RECEIVER_ID, key_id=KEY_ID)
+    revoked = _invoke("verifier-check-report", "--registry", db,
+                      "--report", received / "received.report.json",
+                      "--expected", source / "received.expected.json",
+                      "--receiver-id", RECEIVER_ID, "--key-id", KEY_ID,
+                      expected_rc=1)
+    assert (revoked["status"], revoked.get("reason")) == (
+        "ALERT", "revoked_receiver_key"), revoked
+    print("V: revoked signing key => ALERT")
+    print("LOT5-CI-TRANSFER: 4 receiver observations + 5 negative verifier checks PASSED")
+    print("LIMIT: different ephemeral CI runners, not independently administered operators")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("stage", choices=("sender", "receiver", "verifier"))
+    parser.add_argument("--root", type=Path, default=Path("lot5-transfer"))
+    args = parser.parse_args()
+    {"sender": sender, "receiver": receiver, "verifier": verifier}[args.stage](args.root)
+
+
+if __name__ == "__main__":
+    main()
