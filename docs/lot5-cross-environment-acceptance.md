@@ -93,3 +93,25 @@ Closing Lot 5 requires **actual proof** that:
 The current CLI/tests establish the underlying mechanics, not the actual independent administrative trust boundary. **No environment R/V or real cross-host run is represented as available or completed here.**
 
 **Next necessary operator input:** identify an existing receiving environment R and an independent verifying environment V (without sharing credentials or private keys). Once these are identified, execute the approved synthetic protocol and record proof. If these two environments do not exist, defer the real Exit Gate instead of creating unnecessary infrastructure.
+
+
+## Trust-boundary decision after successful three-runner test (1 December 2026)
+
+**Verified execution:** [GitHub Actions run 46703841184](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/actions/runs/46703841184) at commit `79eb0dca3974e34d86da2feb1b87f6948ab47e7f`: A, B, and V jobs all successful; four signed receiver-side synthetic outcomes and five adversarial verifier checks passed. This establishes functioning artifacts transferred between distinct ephemeral runners, signed receiver-side observation, verifier-side rejection of unauthorized data/signatures and revoked keys. It **does not** establish cross-administrator identity or independently authenticated sender context.
+
+**Specific remaining gap (not a software failure):** `scripts/lot5_ci_transfer.py` sets `pin = hashlib.sha256(public.read_bytes()).hexdigest()` inside V using the public key delivered from B. The pinned-key comparator correctly verifies equality but cannot establish the real-world owner of this key when the expected fingerprint comes from the same transfer. The V runner also loads sender expectation JSON from the sender artifact; no independently approved sender policy was supplied.
+
+### Minimum real-world enrollment ceremony
+
+1. Identify the actual receiver operator R and verifier operator V; they must have separately controlled administrative boundaries. A second GitHub job under the same repository administration is insufficient.
+2. R provisions and protects its Ed25519 private key inside R's environment and exports only the raw 32-byte public key. Record intended `receiver_id` and `key_id`.
+3. **Before receipt verification**, V obtains the receiver's approved identity and public-key SHA-256 fingerprint through a separately authenticated procedure (e.g., direct trusted organizational verification). The source, approver, date and receiver identity are recorded in V-owned evidence; the exact method must be approved before running. Never derive this approved value from the public-key file or receipt arriving in the test channel.
+4. V receives R's public-key file via the chosen channel and uses the existing `receiver_cli verifier-enroll --approved-fingerprint <trusted-pin>`. Any mismatch must reject the key. No private key crosses from R to V.
+5. V separately approves `expected.json` from an authorized sender observation/run policy **before** using B's signed receipt; V runs `verifier-verify` or `verifier-check-report` with its own protected registry.
+6. Execute a clean and an adversarial transfer, verify restart/replay and revocation, and retain only nonsecret execution evidence. The receiver and verifier must attest which administrative boundary controlled each stage.
+
+**Acceptance** requires recorded independently approved fingerprint, approved expected sender context, exact receiver signature and verifier outcomes, separation-of-control evidence, and adversarial rejection. Missing any one => **Lot 5 OPEN**. A second runner and a second successful GitHub workflow do not close it. Do not ask the user to share private keys or purchase any service to simulate this condition.
+
+### Practical immediate next decision
+
+With the current GitHub runners plus the static Hugging Face Space, no second independently administered receiving operator is demonstrated. The accepted engineering sub-test is complete; the remaining exit gate is **external operational authorization**, not further implementation of the same crypto verifier. Defer only this external gate rather than fabricate independent identity by moving the code to another process or platform.
