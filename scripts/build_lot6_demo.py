@@ -95,6 +95,10 @@ def build():
             or comparison["unknown_to_alert"] != 13
             or comparison["baseline_unknown"] != 66):
         raise ValueError("Enhanced replay diverged from reviewed baseline")
+    # The export directory is generated only; never leave a stale detailed
+    # file behind when switching to the public aggregate-only schema.
+    if OUTPUT.exists():
+        shutil.rmtree(OUTPUT)
     OUTPUT.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(SRC / "index.html", OUTPUT / "index.html")
     shutil.copyfile(ROOT / "demo" / "space-README.md", OUTPUT / "README.md")
