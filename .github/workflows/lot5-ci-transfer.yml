@@ -1,0 +1,92 @@
+name: Lot 5 - synthetic A to B transfer (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lot5-cross-runner-acceptance
+  cancel-in-progress: false
+
+jobs:
+  sender:
+    name: A - create sender observations
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read pinned repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Generate synthetic sender data and independent expectations
+        run: python3 scripts/lot5_ci_transfer.py sender
+      - name: Transfer A package to next hosted runner
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lot5-sender-evidence
+          path: lot5-transfer/sender/
+          if-no-files-found: error
+          retention-days: 1
+
+  receiver:
+    name: B - observe transferred bytes and sign outcomes
+    needs: sender
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Read pinned repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Download sender package to separate runner
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: lot5-sender-evidence
+          path: lot5-transfer/sender/
+      - name: Prepare cryptographic adapter
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-receiver-evidence.txt
+      - name: Observe receiver file and sign four independent cases
+        run: .venv/bin/python scripts/lot5_ci_transfer.py receiver
+      - name: Reject private key export and upload public reports only
+        run: |
+          test -f lot5-transfer/receiver/private.key
+          test ! -e lot5-transfer/published-receiver/private.key
+          test "$(find lot5-transfer/published-receiver -maxdepth 1 -type f | wc -l)" -eq 5
+      - name: Transfer receiver outcomes to verifier runner
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lot5-signed-receiver-outcomes
+          path: lot5-transfer/published-receiver/
+          if-no-files-found: error
+          retention-days: 1
+
+  verifier:
+    name: V - verify receiver evidence independently of B process
+    needs: [sender, receiver]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Read pinned repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Obtain sender's original expectations
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: lot5-sender-evidence
+          path: lot5-transfer/sender/
+      - name: Obtain B's signed observations
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: lot5-signed-receiver-outcomes
+          path: lot5-transfer/published-receiver/
+      - name: Prepare signature verifier
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-receiver-evidence.txt
+      - name: Verify received bytes, missing/changed data, forged evidence and replay
+        run: .venv/bin/python scripts/lot5_ci_transfer.py verifier
