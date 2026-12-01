@@ -10,12 +10,12 @@ license: apache-2.0
 short_description: Synthetic integrity-check evaluation by The Digital Phenix
 ---
 
-# AI Handoff Integrity Monitor — synthetic evaluation
+# AI Handoff Integrity Monitor
 
-A static, read-only demonstration by **The Digital Phenix (TDP)**, built from the project's strict local synthetic regression outcomes.
+**A public overview of deterministic AI-to-AI handoff integrity checks by The Digital Phenix (TDP).**
 
-**This Space does not run the Python monitor, accept files, call an AI model, receive customer data, or attest a remote handoff.** It displays results generated offline in GitHub CI. The V0 local Lot 4 Exit Gate is closed; Lot 5 independent receiver custody testing is still open.
+The Space introduces the core capabilities and a conceptual A → B → C handoff, then shows aggregate numbers from reproducible synthetic tests. Detailed test cases, codes and methods remain available in the [public GitHub repository](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor).
 
-Source: https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor
+This is a **static, read-only presentation**. It does not run the Python engine, accept files or customer data, provide a live AI agent, or authenticate receipt on independently administered systems. The historical evaluation and a targeted follow-up replay are distinct synthetic test suites; they are not production performance estimates.
 
 License: Apache-2.0.
