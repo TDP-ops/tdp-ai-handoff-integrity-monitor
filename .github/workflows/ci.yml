@@ -72,12 +72,23 @@ jobs:
           comparison = json.loads((root/"comparison.json").read_text())
           assert readme.startswith("---\n") and "sdk: static" in readme and "app_file: index.html" in readme
           assert "fetch(\"./report.json\"" in html
-          assert report["total_cases"] == 155 and len(report["cases"]) == 155
-          assert report["counts"]["TP"] == 69 and report["counts"]["abstentions_unscored"] == 66
+          assert report["schema_version"] == comparison["schema_version"] == 2
+          assert report["total_cases"] == 155
+          assert report["counts"] == {"detected_violations": 69, "verified_local_matches": 20, "evidence_unavailable": 66}
           assert len(report["source_commit"]) == 40
-          assert comparison["baseline_unknown"] == 66
-          assert comparison["replayed_unknown_cases"] == 13
-          assert comparison["unknown_to_alert"] == 13
-          assert comparison["unknown_to_pass"] == 0
+          assert comparison == {
+              "schema_version": 2,
+              "scope": "targeted_synthetic_replay_with_additional_local_evidence",
+              "tested_cases": 13,
+              "confirmed_format_defects": 13,
+              "unverified_to_pass": 0,
+              "other_historical_abstentions_not_retested": 53,
+          }
+          assert set(report) == {"schema_version", "scope", "source_commit", "total_cases", "counts"}
+          assert set(comparison) == {"schema_version", "scope", "tested_cases", "confirmed_format_defects", "unverified_to_pass", "other_historical_abstentions_not_retested"}
+          assert "cases" not in report and "scenarios" not in comparison
+          for text in (html, (root/"report.json").read_text(), (root/"comparison.json").read_text()):
+              assert "csv_duplicate_header" not in text and "INVALID_POLICY_SIGNATURE" not in text
+          assert "comparison-rows" not in html and "id=\\"rows\\"" not in html
           assert not any("private_key" in p.name or "secret" in p.name for p in root.iterdir())
           PY
