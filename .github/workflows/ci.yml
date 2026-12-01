@@ -89,6 +89,6 @@ jobs:
           assert "cases" not in report and "scenarios" not in comparison
           for text in (html, (root/"report.json").read_text(), (root/"comparison.json").read_text()):
               assert "csv_duplicate_header" not in text and "INVALID_POLICY_SIGNATURE" not in text
-          assert "comparison-rows" not in html and "id=\\"rows\\"" not in html
+          assert "comparison-rows" not in html and 'id="rows"' not in html
           assert not any("private_key" in p.name or "secret" in p.name for p in root.iterdir())
           PY
