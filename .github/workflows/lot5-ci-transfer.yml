@@ -91,4 +91,4 @@ jobs:
           .venv/bin/python -m pip install 'jsonschema==4.23.0'
           .venv/bin/python -m pip install -r requirements-receiver-evidence.txt
       - name: Verify received bytes, missing/changed data, forged evidence and replay
-        run: .venv/bin/python scripts/lot5_ci_transfer.py verifier
+        run: PYTHONPATH=. .venv/bin/python scripts/lot5_ci_transfer.py verifier
