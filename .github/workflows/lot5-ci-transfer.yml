@@ -111,9 +111,10 @@ jobs:
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/lot5-ci-transfer.yml" \\
               --deny-self-hosted-runners
           done
-          cp lot5-transfer/published-receiver/received.report.json /tmp/tdp-falsified-report.json
-          printf ' ' >> /tmp/tdp-falsified-report.json
-          if gh attestation verify /tmp/tdp-falsified-report.json \\
+          mkdir -p /tmp/tdp-tampered
+          cp lot5-transfer/published-receiver/received.report.json /tmp/tdp-tampered/received.report.json
+          printf ' ' >> /tmp/tdp-tampered/received.report.json
+          if gh attestation verify /tmp/tdp-tampered/received.report.json \\
               --repo "$GITHUB_REPOSITORY" \\
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/lot5-ci-transfer.yml"; then
             echo "::error::Tampered report unexpectedly accepted by provenance verifier"
