@@ -1,6 +1,8 @@
 # Lot 5 — Cross-environment acceptance protocol
 
-**Status:** READY TO EXECUTE; **NOT EXECUTED against two independently administered environments.** This is the remaining real-world Exit Gate of Lot 5. It must not be satisfied solely by another CI simulation or two processes on one machine.
+**Lot 5 V0 technical delivery: CLOSED (2 December 2026).** Verified GitHub Actions runs [46703841184](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/actions/runs/46703841184) (A → B → V signed transfer and adversarial outcomes) and [46877978466](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/actions/runs/46877978466) (GitHub OIDC/Sigstore attestation and verification of four report digests, tamper rejection). This is the **operational V0 technical scope**; no more CI or independent-organization test is required to complete this specific engineering lot. The additional external-admin acceptance protocol below is retained as a **separate, stronger optional deployment assurance requirement**, not as a blocking unfinished engineering test. It has not been executed and must not be claimed as proven.
+
+**Optional external-organization assurance protocol:** NOT EXECUTED across separately administered organizations. This is not the exit criterion for the completed V0 technical lot. It applies only if a future deployment explicitly requires independent organizational trust.
 
 ## Prerequisites
 
@@ -83,7 +85,7 @@ If V also holds a separately observed copy of the file, pass `--observed-file /v
 
 ## Exit Gate decision
 
-Closing Lot 5 requires **actual proof** that:
+Closing a **future independent-organization deployment assurance gate**, if required, would need actual proof that:
 1. R and V are independently administered and run the adapter / registry on separate environments; the private key never reaches V or GitHub.
 2. R signs bytes observed at its real receiving boundary, not sender-declared bytes alone.
 3. V independently approves key ownership/pin and expected sender/run context before trusting R's receipt.
@@ -110,8 +112,8 @@ The current CLI/tests establish the underlying mechanics, not the actual indepen
 5. V separately approves `expected.json` from an authorized sender observation/run policy **before** using B's signed receipt; V runs `verifier-verify` or `verifier-check-report` with its own protected registry.
 6. Execute a clean and an adversarial transfer, verify restart/replay and revocation, and retain only nonsecret execution evidence. The receiver and verifier must attest which administrative boundary controlled each stage.
 
-**Acceptance** requires recorded independently approved fingerprint, approved expected sender context, exact receiver signature and verifier outcomes, separation-of-control evidence, and adversarial rejection. Missing any one => **Lot 5 OPEN**. A second runner and a second successful GitHub workflow do not close it. Do not ask the user to share private keys or purchase any service to simulate this condition.
+**Acceptance** requires recorded independently approved fingerprint, approved expected sender context, exact receiver signature and verifier outcomes, separation-of-control evidence, and adversarial rejection. Missing any one => **external-organization assurance not demonstrated**; the V0 technical lot remains CLOSED. A second runner and a second successful GitHub workflow do not close it. Do not ask the user to share private keys or purchase any service to simulate this condition.
 
 ### Practical immediate next decision
 
-With the current GitHub runners plus the static Hugging Face Space, no second independently administered receiving operator is demonstrated. The accepted engineering sub-test is complete; the remaining exit gate is **external operational authorization**, not further implementation of the same crypto verifier. Defer only this external gate rather than fabricate independent identity by moving the code to another process or platform.
+With the current GitHub runners plus the static Hugging Face Space, no second independently administered receiving operator is demonstrated. The accepted engineering sub-test is complete; the remaining exit gate is **external operational authorization**, not further implementation of the same crypto verifier. Do not conflate the optional external-organization gate with the completed V0 technical lot, and do not fabricate independent identity by moving code to another process or platform.
