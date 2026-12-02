@@ -70,3 +70,43 @@ jobs:
           )
           print("Published reviewed static files to the configured Hugging Face Space.")
           PY
+      - name: Verify published Space file inventory and exact bytes
+        env:
+          HF_SPACE: ${{ vars.HF_SPACE }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          from huggingface_hub import HfApi, hf_hub_download
+
+          space = os.environ["HF_SPACE"]
+          token = os.environ["HF_TOKEN"]
+          expected = {"README.md", "comparison.json", "index.html", "report.json"}
+          api = HfApi(token=token)
+          actual = set(api.list_repo_files(repo_id=space, repo_type="space"))
+          # HF may keep a generated Git attributes file; no other files are
+          # needed for this deliberately minimal public static Space.
+          unexpected = actual - expected - {".gitattributes"}
+          missing = expected - actual
+          if unexpected or missing:
+              raise RuntimeError(
+                  "Space file inventory differs from the approved public "
+                  f"allowlist (unexpected: {len(unexpected)}, missing: {len(missing)}). "
+                  "Inspect before approving publication. No remote files were deleted."
+              )
+          for name in sorted(expected):
+              remote_path = hf_hub_download(
+                  repo_id=space, repo_type="space", filename=name,
+                  token=token, force_download=True,
+              )
+              remote = hashlib.sha256(Path(remote_path).read_bytes()).digest()
+              local = hashlib.sha256((Path("demo/dist") / name).read_bytes()).digest()
+              if remote != local:
+                  raise RuntimeError(
+                      f"Published bytes do not match the reviewed build: {name}"
+                  )
+          print("HF PUBLIC AUDIT PASSED: exact approved file inventory and four SHA-256 matches.")
+          print("Historical HF Git revisions are outside the scope of this current-tree check.")
+          PY
