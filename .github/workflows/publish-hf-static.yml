@@ -91,10 +91,13 @@ jobs:
           unexpected = actual - expected - {".gitattributes"}
           missing = expected - actual
           if unexpected or missing:
+              # Names only, never log file contents or access credentials.
+              # Do not automatically delete anything from a public Space.
+              print("Unexpected Space filenames:", sorted(unexpected))
+              print("Missing required Space filenames:", sorted(missing))
               raise RuntimeError(
-                  "Space file inventory differs from the approved public "
-                  f"allowlist (unexpected: {len(unexpected)}, missing: {len(missing)}). "
-                  "Inspect before approving publication. No remote files were deleted."
+                  "Public Space tree differs from the approved file allowlist. "
+                  "Inspect listed filenames before removing any file."
               )
           for name in sorted(expected):
               remote_path = hf_hub_download(
