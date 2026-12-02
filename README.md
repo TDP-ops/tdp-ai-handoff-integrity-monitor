@@ -17,7 +17,7 @@ A deterministic integrity monitor for multi-agent AI handoffs. Its objective is 
 
 ## Project status
 
-**Lots 1–4 completed for the bounded V0 local/synthetic scope; Lot 5 (independent receiver evidence) remains pending.** The deterministic engine has a verified 155-case synthetic adversarial evaluation and an opt-in DAG mode with bounded declared retries. This is **not** a production-ready authenticated end-to-end receipt system. The comparator can verify caller-provided local bytes and flag manifest and contract inconsistencies, but it cannot independently prove that a remote AI agent received an artifact.
+**Lots 1–5 completed for the implemented V0 technical validation scope.** Lot 5 passed the three-runner A → B → V synthetic transfer/signature/adversarial checks (GitHub Actions run [46703841184](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/actions/runs/46703841184)) and the GitHub OIDC/Sigstore workflow-origin and report-integrity verification (run [46877978466](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/actions/runs/46877978466)). These results do not establish an independently administered external organization's receiver identity or a general production SLA. The deterministic engine has a verified 155-case synthetic adversarial evaluation and an opt-in DAG mode with bounded declared retries. This is **not** a production-ready authenticated end-to-end receipt system. The comparator can verify caller-provided local bytes and flag manifest and contract inconsistencies, but it cannot independently prove that a remote AI agent received an artifact.
 
 Schema-first public Python entrypoints (recommended for untrusted manifest input):
 
@@ -69,7 +69,7 @@ the new entrypoint explicitly.
 
 `jsonschema==4.23.0` is required to call these validated entrypoints (installed by the repository CI). `compare_handoff` and `compare_journey` remain available for callers that separately enforce the canonical schema; **do not use them directly with untrusted manifests**. The `PASS` verdict of a local single-handoff byte check is not proof of independent remote receiver custody, and a coherent multi-hop journey remains `UNKNOWN` without that proof. Validated API input checks also do not authenticate caller-supplied histories, policy grants or file paths.
 
-Lot 5 has begun with a standalone, cryptographically signed receiver-side receipt primitive; **this does not yet establish authenticated end-to-end custody**. See [Lot 5 receiver evidence and trust boundary](docs/lot5-receiver-evidence.md) and [Lot 4 scoped Exit Gate](docs/lot4-exit-gate.md), [Lot 3 implementation boundaries](docs/lot3-engine-initial.md) and [canonical JSON Schema](schemas/handoff-v0.schema.json).
+Lot 5's receiver evidence adapters, signed outcomes, verifier registry and GitHub/Sigstore technical acceptance tests are **implemented and validated for the defined synthetic multi-runner V0 scope**. The available custody verdict still distinguishes independently approved receiver trust from mere workflow provenance; the technical test is not an external-organization identity certification. See [Lot 5 receiver evidence and trust boundary](docs/lot5-receiver-evidence.md) and [Lot 4 scoped Exit Gate](docs/lot4-exit-gate.md), [Lot 3 implementation boundaries](docs/lot3-engine-initial.md) and [canonical JSON Schema](schemas/handoff-v0.schema.json).
 
 The planned development sequence is:
 1. Contract and schema definition
@@ -117,7 +117,7 @@ An exact-value match produces at most `PASS_SCOPED` inside `summary_review`; the
 
 ## Hugging Face demo (Lot 6)
 
-The [Static Space demo](docs/lot6-hugging-face-demo.md) is implemented on GitHub and generated from real CI synthetic results. **Publication to Hugging Face requires the account holder to create a Static Space and configure a scoped GitHub Actions secret; no external Space deployment is claimed yet.** The manually triggered `Publish static demo to Hugging Face (manual)` workflow publishes only the reviewed static page, read-only synthetic report, and Hugging Face README. Lot 5 independent receiver custody remains open.
+The [Static Space demo](docs/lot6-hugging-face-demo.md) is **published** at [Hugging Face](https://huggingface.co/spaces/TheDigitalPhenix/tdp-ai-handoff-integrity-monitor) and generated from real CI synthetic results. The manual `Publish static demo to Hugging Face (manual)` workflow was reported successful and the simplified public interface visually verified on 1 December 2026. It presents aggregate-only results and does not execute the Python engine. A user-executable monitor and eventual website integration are separate delivery tasks, not claims already proven by this static Space.
 
 ## Open-source attribution
 
