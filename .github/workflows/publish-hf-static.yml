@@ -70,6 +70,40 @@ jobs:
           )
           print("Published reviewed static files to the configured Hugging Face Space.")
           PY
+      - name: Remove the obsolete unreferenced stylesheet from the public Space
+        env:
+          HF_SPACE: ${{ vars.HF_SPACE }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import os
+          from pathlib import Path
+          from huggingface_hub import HfApi
+
+          reviewed_html = Path("demo/dist/index.html").read_text(encoding="utf-8")
+          if "style.css" in reviewed_html or "<style>" not in reviewed_html:
+              raise RuntimeError("Refusing to remove a stylesheet still required by the public page")
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          space = os.environ["HF_SPACE"]
+          existing = set(api.list_repo_files(repo_id=space, repo_type="space"))
+          approved = {"README.md", "comparison.json", "index.html", "report.json"}
+          unexpected = existing - approved - {".gitattributes"}
+          if unexpected == {"style.css"}:
+              api.delete_file(
+                  path_in_repo="style.css",
+                  repo_id=space,
+                  repo_type="space",
+                  commit_message="Remove obsolete unreferenced Space stylesheet",
+              )
+              print("Removed only the obsolete unreferenced style.css")
+          elif not unexpected:
+              print("No obsolete stylesheet; Space inventory already restricted")
+          else:
+              raise RuntimeError(
+                  "Unrecognized Space files: " + repr(sorted(unexpected))
+                  + "; refusing any automatic deletion"
+              )
+          PY
       - name: Verify published Space file inventory and exact bytes
         env:
           HF_SPACE: ${{ vars.HF_SPACE }}
