@@ -6,7 +6,7 @@ Status: **schema baseline only; runtime validation and receiver-side verificatio
 
 The source of truth is `schemas/handoff-v0.schema.json` (JSON Schema draft 2020-12). This single contract covers a versioned run plan, sent/received handoff events, artifact versions, lifecycle events, and findings.
 
-The schema is deliberately strict (`additionalProperties: false`). Field names in this independent public project are **V0 provisional**; any future SignalForge integration requires separate registry review and approval. No customer data, production IDs, or TDP private internals belong here.
+The schema is deliberately strict (`additionalProperties: false`). Field names in this independent public project are **V0 provisional**. Any future external integration requires separate registry review and approval. No customer data, production IDs, or TDP private internals belong here.
 
 ## Identity rules
 
@@ -43,4 +43,4 @@ Typed declaration shapes for `required_structure` and `quality_invariants` are s
 
 ## Boundaries
 
-This repository is the **general standalone monitor**, not the TFE, SignalForge, website, or any private TDP integration. GitHub Actions and the future Hugging Face Static Space use synthetic examples only.
+This repository is the **general standalone monitor**, independent of any private TDP integration. GitHub Actions and the future Hugging Face Static Space use synthetic examples only.
