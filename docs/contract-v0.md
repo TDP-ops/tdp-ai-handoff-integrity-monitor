@@ -32,7 +32,7 @@ JSON Schema validates types and required fields only. The lot 3 engine must enfo
 
 Typed declaration shapes for `required_structure` and `quality_invariants` are specified in `docs/typed-checks-v0.md`; these cannot be treated as verified just because the object is syntactically accepted. Type-specific extractors and quality metrics are not implemented. No model judge or paid API is required.
 
-## Acceptance scenarios inherited from the Perturbateur
+## Acceptance scenarios
 
 1. Clear image compressed during transfer: identify mismatch vs allowed conversion, then check configured quality threshold or UNKNOWN.
 2. PDF/DOCX with missing middle section; same name does not make it intact.
