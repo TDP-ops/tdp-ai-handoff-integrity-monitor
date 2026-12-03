@@ -52,7 +52,7 @@ Primary sources: each upstream README and LICENSE as publicly accessible on GitH
 - [x] Inspect named upstream READMEs and license texts.
 - [x] Choose self-owned minimal V0 core vs importing third-party frameworks.
 - [x] Record potential future adapters, dependency risks and source-license process.
-- [x] Keep public repo separate from TFE, SignalForge, site, and customer information.
+- [x] Keep the public repository independent of external integrations and customer information.
 - [ ] Confirm current lot 1 / lot 2 GitHub Actions green on latest main commit.
 
 **Decision ready:** proceed to lot 3 only after CI verification. Lot 3 implements deterministic checks; lot 5 implements independent receiver-side evidence. Do not mislabel synthetic expected verdicts as verified detection outcomes.
