@@ -40,4 +40,4 @@ The conditional rules now reject declaring a file-specific check against the wro
 
 **Remaining verification:** confirm the latest `main` GitHub Actions run concludes successfully after the kind-compatibility fix. If red, do not close the lot. No mandatory PR/status-check settings are introduced at this stage; those remain scheduled before the first external contribution.
 
-Upon green confirmation, mark **lot 1: COMPLETE (contract-only)** and advance to lot 2 for selective review of external open-source components. No TFE, SignalForge, client integration or private TDP materials belong in this repo.
+Upon green confirmation, mark **lot 1: COMPLETE (contract-only)** and advance to lot 2 for selective review of external open-source components. Only standalone monitor materials and synthetic data belong in this repository.
