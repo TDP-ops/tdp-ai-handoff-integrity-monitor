@@ -1,0 +1,32 @@
+name: Uncertainty baseline audit
+on:
+  push:
+    branches: [audit/unknown-resolution]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install existing dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install jsonschema==4.23.0
+          .venv/bin/python -m pip install -r requirements-image-ssim.txt -r requirements-receiver-evidence.txt -r requirements-pdf-fallback.txt
+      - name: Measure historical baseline and enriched replay
+        run: |
+          .venv/bin/python scripts/measure_lot4_adversarial.py > /tmp/unknown-baseline.json
+          .venv/bin/python - <<'PY'
+          import json, sys
+          sys.path.insert(0, "scripts")
+          from compare_lot4_enriched_unknowns import measure_historical_unknown_replay
+          rows = json.load(open("/tmp/unknown-baseline.json"))["rows"]
+          replay = measure_historical_unknown_replay(rows)
+          resolved = {r["case"] for r in replay["scenarios"]}
+          pending = [r["case"] for r in rows if r["verdict"] == "UNKNOWN" and r["case"] not in resolved]
+          print(json.dumps({"baseline_unknown": replay["baseline_unknown"], "replayed_resolved": len(resolved), "not_retested": pending, "not_retested_count": len(pending)}, indent=2))
+          PY
