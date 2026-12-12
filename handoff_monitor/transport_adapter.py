@@ -113,3 +113,19 @@ def discover_transfer_logs(sources):
             status = "SOURCE_UNAVAILABLE"
         results[source_id] = {"status": status}
     return results
+
+
+def recognize_transfer_log_format(location):
+    """Recognize declared local log formats by filename.
+
+    Recognition is provisional: actual content validation belongs to the
+    reader. An extension alone is never evidence of a transfer.
+    """
+    try:
+        suffix = Path(location).suffix.lower()
+    except (TypeError, ValueError):
+        return {"status": "INVALID_PATH", "format": None}
+    formats = {".json": "JSON", ".jsonl": "JSON_LINES", ".ndjson": "JSON_LINES"}
+    log_format = formats.get(suffix)
+    return {"status": "FORMAT_RECOGNIZED" if log_format else "FORMAT_UNSUPPORTED",
+            "format": log_format}
