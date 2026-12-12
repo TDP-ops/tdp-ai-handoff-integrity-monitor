@@ -91,6 +91,11 @@ class StrictValidationTests(unittest.TestCase):
             sender_files={"ART-001": Path("/nonexistent-handoff-sender-file")},
             receiver_files={"ART-001": Path("/nonexistent-handoff-receiver-file")})
         self.assertEqual("UNKNOWN", result["verdict"])
+        findings = {f["code"]: f for f in result["findings"]}
+        for code in ("SENDER_ACCESS_ERROR", "RECEIVER_ACCESS_ERROR"):
+            self.assertEqual("FileNotFoundError", findings[code]["explanation"])
+        self.assertNotIn("EXACT_BYTES_MATCH", findings)
+        self.assertNotIn("NOT_RECEIVED", findings)
 
     def test_non_collection_history_is_rejected(self):
         result = compare_handoff_validated(

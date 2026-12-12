@@ -235,12 +235,17 @@ def compare_handoff(plan, sent, received, *, sender_files=None, receiver_files=N
                 issues.append(finding("RECEIVER_PATH_MISSING", "UNKNOWN", aid,
                                       "Receiver observation path not supplied"))
             continue
-        try:
-            sha_a, size_a = observe_file(sender_files[aid])
-            sha_b, size_b = observe_file(receiver_files[aid])
-        except (OSError, ValueError) as error:
-            issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid, type(error).__name__))
+        observations = {}
+        for role, paths in (("sender", sender_files), ("receiver", receiver_files)):
+            try:
+                observations[role] = observe_file(paths[aid])
+            except (OSError, ValueError) as error:
+                issues.append(finding(role.upper() + "_ACCESS_ERROR", "UNKNOWN", aid,
+                                      type(error).__name__))
+        if len(observations) != 2:
             continue
+        sha_a, size_a = observations["sender"]
+        sha_b, size_b = observations["receiver"]
         for declaration, observed_size, role in ((a, size_a, "sender"),
                                                   (b, size_b, "receiver")):
             if declaration.get("size_bytes") is not None and declaration["size_bytes"] != observed_size:

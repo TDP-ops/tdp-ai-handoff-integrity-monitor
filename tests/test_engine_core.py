@@ -90,7 +90,20 @@ class EngineTests(unittest.TestCase):
 
     def test_missing_receiver_file(self):
         self.b.unlink()
-        self.assertEqual("UNKNOWN",self.result(bytes_available=True)["verdict"])
+        result = self.result(bytes_available=True)
+        self.assertEqual("UNKNOWN", result["verdict"])
+        self.assertIn("RECEIVER_ACCESS_ERROR", self.codes(result))
+        self.assertNotIn("SENDER_ACCESS_ERROR", self.codes(result))
+        self.assertNotIn("EXACT_BYTES_MATCH", self.codes(result))
+        self.assertNotIn("NOT_RECEIVED", self.codes(result))
+
+    def test_missing_sender_file(self):
+        self.a.unlink()
+        result = self.result(bytes_available=True)
+        self.assertEqual("UNKNOWN", result["verdict"])
+        self.assertIn("SENDER_ACCESS_ERROR", self.codes(result))
+        self.assertNotIn("RECEIVER_ACCESS_ERROR", self.codes(result))
+        self.assertNotIn("EXACT_BYTES_MATCH", self.codes(result))
 
     def test_untrue_manifest_digest(self):
         self.received["artifacts"][0]["content_sha256"]="a"*64
