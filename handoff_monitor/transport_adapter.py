@@ -160,7 +160,7 @@ def check_transfer_log_access(sources, source_id):
     """
     try:
         with open_transfer_log(sources, source_id):
-            return {"status": "AVAILABLE"}
+            return {"status": "AVAILABLE", "retryable": False}
     except (OSError, TypeError, ValueError) as exc:
         return _log_access_failure(exc)
 
@@ -199,6 +199,7 @@ def inspect_transfer_sources(sources):
     configured = dict(sources)
     results = discover_transfer_logs(configured)
     for source_id, result in results.items():
+        result["format"] = None
         if result["status"] != "AVAILABLE":
             continue
         recognized = recognize_transfer_log_format(configured[source_id])
