@@ -415,3 +415,38 @@ class TransferLogCollector:
             self._file_identities[source_id] = identity
             self._generations[source_id] = generation
         return results
+
+
+# Shared normalized candidate contract. Keep the original signed envelope
+# untouched: normalization must never rewrite the bytes covered by a signature.
+TRANSFER_EVENT_CONTEXT_FIELDS = (
+    "run_id", "handoff_id", "contract_id", "contract_version",
+    "from_step", "to_step", "sent_event_id", "artifact_id",
+    "artifact_version_id", "attempt_number", "retry_of_handoff_id",
+)
+TRANSFER_EVENT_STAGE_FIELDS = MappingProxyType({
+    "sender_dispatch": ("sender_id", "dispatch_id", "observation_id"),
+    "receiver_arrival": ("receiver_id", "arrival_id"),
+})
+TRANSFER_EVENT_MEASUREMENT_FIELDS = ("content_sha256", "size_bytes")
+TRANSFER_EVENT_NORMALIZED_VERSION = "tdp-collected-transfer-event-v1"
+TRANSFER_EVENT_NORMALIZED_FIELDS = (
+    "version", "source_id", "source_generation", "record_index",
+    "stage", "code", "context", "participant_id", "event_id",
+    "observation_id", "key_id", "measurement", "original_record",
+    "authentication_status",
+)
+
+
+def transfer_event_candidate_fields(stage):
+    """Return the native body fields required for a collected transfer stage.
+
+    This contract describes candidate shape only. Missing values must not
+    be fabricated and source trust must be established separately.
+    """
+    if not isinstance(stage, str) or stage not in TRANSFER_EVENT_STAGE_FIELDS:
+        raise ValueError("Unsupported transfer stage")
+    return frozenset(
+        TRANSFER_EVENT_CONTEXT_FIELDS + TRANSFER_EVENT_STAGE_FIELDS[stage]
+        + TRANSFER_EVENT_MEASUREMENT_FIELDS
+        + ("version", "stage", "code", "key_id"))
