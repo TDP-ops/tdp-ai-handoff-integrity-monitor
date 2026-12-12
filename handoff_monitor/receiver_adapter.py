@@ -3,10 +3,13 @@
 The receiver, not the sender, invokes this adapter with its privately held
 signing key. Manifest assertions and paths alone do not authenticate identity.
 """
+import base64
+import hashlib
+import json
 import secrets
 from pathlib import Path
 
-from .receiver_evidence import create_receiver_receipt, _observe
+from .receiver_evidence import create_receiver_receipt, _observe, _crypto, IDENTIFIER, MAX_BYTES
 from .validation import validate_handoff_records
 
 
@@ -68,3 +71,86 @@ def receive_and_sign(*, plan, sent, received, artifact_id, file_path,
         artifact_version_id=artifact["artifact_version_id"],
         attempt_number=attempt,
     )
+
+
+ARRIVAL_DOMAIN = b"TDP-AI-HANDOFF-RECEIVER-ARRIVAL-V1\x00"
+
+
+def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
+                    private_key, receive):
+    """Observe immutable bytes returned by a trusted receiving adapter.
+
+    The adapter receives the expected handoff and artifact identifiers.
+    Bytes indicate an observed arrival, False an explicit negative result,
+    and None an indeterminate result. Exceptions do not establish absence.
+    """
+    from .validation import _validators
+
+    validators = _validators()
+    if (not validators["run_plan"].is_valid(plan)
+            or not validators["event"].is_valid(sent)):
+        raise ValueError("Invalid plan or sender manifest")
+    if sent["manifest_role"] != "sent" or sent["run_id"] != plan["run_id"]:
+        raise ValueError("Handoff identity mismatch")
+    matches = [c for c in plan["contracts"] if (
+        c["contract_id"] == sent["contract_id"]
+        and c["version"] == sent["contract_version"]
+        and c["from_step"] == sent["from_step"]
+        and c["to_step"] == sent["to_step"])]
+    if len(matches) != 1:
+        raise ValueError("No unique matching contract")
+    attempt = sent.get("attempt_number", 1)
+    if attempt > matches[0].get("max_attempts", 1):
+        raise ValueError("Retry exceeds declared contract")
+    artifacts = [a for a in sent["artifacts"] if a["artifact_id"] == artifact_id]
+    if len(artifacts) != 1:
+        raise ValueError("Sender artifact missing or duplicated")
+    for identity in (receiver_id, key_id):
+        if not isinstance(identity, str) or not IDENTIFIER.fullmatch(identity):
+            raise ValueError("Invalid signing identity")
+    _, PrivateKey, _ = _crypto()
+    if not isinstance(private_key, PrivateKey):
+        raise TypeError("Receiver Ed25519 private key required")
+    if not callable(receive):
+        raise TypeError("Receive adapter must be callable")
+    sha = size = None
+    try:
+        data = receive(sent["handoff_id"], artifact_id)
+    except Exception:
+        code = "ARRIVAL_OUTCOME_UNKNOWN"
+    else:
+        if isinstance(data, bytes) and len(data) <= MAX_BYTES:
+            sha, size = hashlib.sha256(data).hexdigest(), len(data)
+            code = "ARRIVAL_OBSERVED"
+        elif data is False:
+            code = "ARRIVAL_REJECTED"
+        elif isinstance(data, bytes):
+            code = "ARRIVAL_SIZE_UNSUPPORTED"
+        else:
+            code = "ARRIVAL_OUTCOME_UNKNOWN"
+    body = {
+        "version": "tdp-receiver-arrival-v1",
+        "arrival_id": "ARR-" + secrets.token_hex(16),
+        "receiver_id": receiver_id,
+        "key_id": key_id,
+        "run_id": sent["run_id"],
+        "handoff_id": sent["handoff_id"],
+        "contract_id": sent["contract_id"],
+        "contract_version": sent["contract_version"],
+        "from_step": sent["from_step"],
+        "to_step": sent["to_step"],
+        "sent_event_id": sent["event_id"],
+        "artifact_id": artifact_id,
+        "artifact_version_id": artifacts[0]["artifact_version_id"],
+        "attempt_number": attempt,
+        "retry_of_handoff_id": sent.get("retry_of_handoff_id"),
+        "content_sha256": sha,
+        "size_bytes": size,
+        "stage": "receiver_arrival",
+        "code": code,
+    }
+    payload = ARRIVAL_DOMAIN + json.dumps(
+        body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+        allow_nan=False).encode("ascii")
+    return {"body": body,
+            "signature": base64.b64encode(private_key.sign(payload)).decode("ascii")}
