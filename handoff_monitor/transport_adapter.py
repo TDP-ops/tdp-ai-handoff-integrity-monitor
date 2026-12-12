@@ -233,11 +233,22 @@ def read_transfer_log(sources, source_id, *, max_bytes=32 * 1024 * 1024):
         return {"status": recognized["status"], "records": [], "retryable": False}
     try:
         with open_transfer_log(configured, source_id) as stream:
+            before = os.fstat(stream.fileno())
             raw = stream.read(max_bytes + 1)
+            after = os.fstat(stream.fileno())
+        current = Path(configured[source_id]).lstat()
+        if (_snapshot_identity(before) != _snapshot_identity(after)
+                or _snapshot_identity(after) != _snapshot_identity(current)):
+            return {"status": "LOG_CHANGED_DURING_READ", "records": [],
+                    "retryable": True}
     except (OSError, TypeError, ValueError) as exc:
         return {**_log_access_failure(exc), "records": []}
     if len(raw) > max_bytes:
         return {"status": "LOG_SIZE_LIMIT", "records": [], "retryable": False}
+
+    if (recognized["format"] == "JSON_LINES" and raw
+            and not raw.endswith(b"\n")):
+        return {"status": "LOG_INCOMPLETE", "records": [], "retryable": True}
 
     def unique_object(pairs):
         result = {}
@@ -263,9 +274,17 @@ def read_transfer_log(sources, source_id, *, max_bytes=32 * 1024 * 1024):
             records = value if isinstance(value, list) else [value]
         if any(not isinstance(record, dict) for record in records):
             raise ValueError("Log records must be JSON objects")
+    except json.JSONDecodeError:
+        return {"status": "LOG_CONTENT_INVALID", "records": [], "retryable": True}
     except (ValueError, RecursionError):
         return {"status": "LOG_CONTENT_INVALID", "records": [], "retryable": False}
-    return {"status": "READ", "records": records, "retryable": False}
+    return {"status": "READ", "records": records, "retryable": False,
+            "file_identity": (after.st_dev, after.st_ino)}
+
+
+def _snapshot_identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+            info.st_ctime_ns)
 
 
 def extract_transfer_events(records):
@@ -334,6 +353,8 @@ class TransferLogCollector:
             raise ValueError("Invalid transfer source identifier")
         self._max_bytes = max_bytes
         self._checkpoints = {}
+        self._file_identities = {}
+        self._generations = {}
 
     def poll(self):
         results = {}
@@ -350,16 +371,25 @@ class TransferLogCollector:
                     ensure_ascii=True).encode("ascii")).hexdigest()
                 for record in records)
             previous = self._checkpoints.get(source_id, ())
+            identity = snapshot["file_identity"]
+            rotated = (source_id in self._file_identities
+                       and self._file_identities[source_id] != identity)
+            generation = self._generations.get(source_id, 0)
+            if rotated:
+                previous = ()
+                generation += 1
             if fingerprints[:len(previous)] != previous:
                 results[source_id] = {
-                    "status": "LOG_CHANGED", "retryable": True, "events": []}
+                    "status": "LOG_CHANGED", "retryable": False, "events": []}
                 continue
             extracted = extract_transfer_events(records[len(previous):])
             for event in extracted["events"]:
                 event["record_index"] += len(previous)
                 event["source_id"] = source_id
+                event["source_generation"] = generation
             results[source_id] = {
                 "status": "COLLECTED", "retryable": False,
+                "source_generation": generation, "rotation_detected": rotated,
                 "events": extracted["events"],
                 "ignored_indices": [i + len(previous)
                                     for i in extracted["ignored_indices"]],
@@ -367,4 +397,6 @@ class TransferLogCollector:
                                     for i in extracted["invalid_indices"]],
             }
             self._checkpoints[source_id] = fingerprints
+            self._file_identities[source_id] = identity
+            self._generations[source_id] = generation
         return results
