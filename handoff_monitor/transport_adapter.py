@@ -129,3 +129,32 @@ def recognize_transfer_log_format(location):
     log_format = formats.get(suffix)
     return {"status": "FORMAT_RECOGNIZED" if log_format else "FORMAT_UNSUPPORTED",
             "format": log_format}
+
+
+def open_transfer_log(sources, source_id):
+    """Open an authorized local log in binary read-only mode.
+
+    The caller owns the returned stream and must close it. Refuse nonregular
+    files and final-component symbolic links; never create or truncate a log.
+    """
+    from collections.abc import Mapping
+
+    if not isinstance(sources, Mapping) or source_id not in sources:
+        raise ValueError("Unknown authorized transfer source")
+    path = Path(sources[source_id])
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError("Transfer source must be a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        after = os.fstat(fd)
+        if (not stat.S_ISREG(after.st_mode)
+                or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino)):
+            raise ValueError("Transfer source changed during opening")
+        stream = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    return stream
