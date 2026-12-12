@@ -4,6 +4,7 @@ Bind the existing application's transport functions once per participant.
 No transport protocol, private key exchange or automatic retry is introduced.
 """
 import errno
+import hashlib
 import json
 import os
 import stat
@@ -310,3 +311,60 @@ def extract_transfer_events(records):
                        "code": code, "record": record})
     return {"events": events, "ignored_indices": ignored,
             "invalid_indices": invalid}
+
+
+class TransferLogCollector:
+    """Poll authorized sources and return newly observed candidate records.
+
+    Checkpoints are in memory and source-scoped. They describe collection,
+    not authentication or replay protection. Call poll on each collection
+    cycle; no background thread or external service is required.
+    """
+
+    def __init__(self, sources, *, max_bytes=32 * 1024 * 1024):
+        from collections.abc import Mapping
+
+        if not isinstance(sources, Mapping):
+            raise TypeError("Sources must map identifiers to authorized log paths")
+        if type(max_bytes) is not int or max_bytes <= 0:
+            raise ValueError("max_bytes must be a positive integer")
+        self._sources = dict(sources)
+        if any(not isinstance(key, str) or not key.strip()
+               for key in self._sources):
+            raise ValueError("Invalid transfer source identifier")
+        self._max_bytes = max_bytes
+        self._checkpoints = {}
+
+    def poll(self):
+        results = {}
+        for source_id in self._sources:
+            snapshot = read_transfer_log(
+                self._sources, source_id, max_bytes=self._max_bytes)
+            if snapshot["status"] != "READ":
+                results[source_id] = {**snapshot, "events": []}
+                continue
+            records = snapshot["records"]
+            fingerprints = tuple(
+                hashlib.sha256(json.dumps(
+                    record, sort_keys=True, separators=(",", ":"),
+                    ensure_ascii=True).encode("ascii")).hexdigest()
+                for record in records)
+            previous = self._checkpoints.get(source_id, ())
+            if fingerprints[:len(previous)] != previous:
+                results[source_id] = {
+                    "status": "LOG_CHANGED", "retryable": True, "events": []}
+                continue
+            extracted = extract_transfer_events(records[len(previous):])
+            for event in extracted["events"]:
+                event["record_index"] += len(previous)
+                event["source_id"] = source_id
+            results[source_id] = {
+                "status": "COLLECTED", "retryable": False,
+                "events": extracted["events"],
+                "ignored_indices": [i + len(previous)
+                                    for i in extracted["ignored_indices"]],
+                "invalid_indices": [i + len(previous)
+                                    for i in extracted["invalid_indices"]],
+            }
+            self._checkpoints[source_id] = fingerprints
+        return results
