@@ -5,6 +5,8 @@ expected contexts. Acceptance is an atomic SQLite transaction; the receipt
 producer never enrolls keys or writes this registry. The SQLite file itself
 must be protected by the verifier's host and access controls.
 """
+import base64
+import json
 import os
 import hashlib
 import hmac
@@ -21,6 +23,23 @@ CREATE TABLE IF NOT EXISTS trusted_keys (
  public_key BLOB NOT NULL CHECK(length(public_key) = 32),
  revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
  PRIMARY KEY (receiver_id, key_id)
+);
+CREATE TABLE IF NOT EXISTS trusted_sender_keys (
+ sender_id TEXT NOT NULL,
+ key_id TEXT NOT NULL,
+ public_key BLOB NOT NULL CHECK(length(public_key) = 32),
+ revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
+ PRIMARY KEY (sender_id, key_id)
+);
+CREATE TABLE IF NOT EXISTS accepted_transfer_events (
+ event_id TEXT PRIMARY KEY,
+ stage TEXT NOT NULL,
+ participant_id TEXT NOT NULL,
+ run_id TEXT NOT NULL,
+ handoff_id TEXT NOT NULL,
+ artifact_id TEXT NOT NULL,
+ attempt_number INTEGER NOT NULL,
+ UNIQUE(stage, participant_id, run_id, handoff_id, artifact_id, attempt_number)
 );
 CREATE TABLE IF NOT EXISTS accepted_receipts (
  receipt_id TEXT PRIMARY KEY,
@@ -269,3 +288,126 @@ class ReceiverTrustRegistry:
                     raise
         except (sqlite3.DatabaseError, OSError, ValueError, TypeError):
             return {"status": "UNKNOWN", "reason": "registry_unavailable"}
+
+
+    def enroll_sender_key(self, *, sender_id, key_id, public_key,
+                          independently_expected_sha256):
+        """Pin a sender key independently of the receiver trust namespace."""
+        self._key_identity(sender_id, key_id, public_key)
+        if (not isinstance(independently_expected_sha256, str)
+                or not hmac.compare_digest(hashlib.sha256(public_key).hexdigest(),
+                                           independently_expected_sha256)):
+            raise ValueError("Public key does not match verifier-side pin")
+        with self._connection() as conn:
+            conn.execute("INSERT INTO trusted_sender_keys(sender_id,key_id,public_key) "
+                         "VALUES(?,?,?)", (sender_id, key_id, public_key))
+
+    def revoke_sender_key(self, *, sender_id, key_id):
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "UPDATE trusted_sender_keys SET revoked=1 WHERE sender_id=? AND key_id=?",
+                (sender_id, key_id))
+            if cursor.rowcount != 1:
+                raise ValueError("Unknown sender key identity")
+
+    def verify_transfer_event(self, report, *, stage, expected):
+        """Authenticate and atomically record a contextual transfer observation."""
+        from .receiver_evidence import IDENTIFIER, DIGEST, MAX_BYTES, _crypto
+        from .sender_adapter import DOMAIN, DISPATCH_DOMAIN
+        from .receiver_adapter import ARRIVAL_DOMAIN
+
+        configs = {
+            "sender_local_observation": (
+                DOMAIN, "tdp-sender-observation-v1", "sender_id",
+                "observation_id", "trusted_sender_keys", set()),
+            "sender_dispatch": (
+                DISPATCH_DOMAIN, "tdp-sender-dispatch-v1", "sender_id",
+                "dispatch_id", "trusted_sender_keys",
+                {"TRANSPORT_ACCEPTED", "TRANSPORT_REJECTED", "DISPATCH_OUTCOME_UNKNOWN"}),
+            "receiver_arrival": (
+                ARRIVAL_DOMAIN, "tdp-receiver-arrival-v1", "receiver_id",
+                "arrival_id", "trusted_keys",
+                {"ARRIVAL_OBSERVED", "ARRIVAL_REJECTED", "ARRIVAL_SIZE_UNSUPPORTED",
+                 "ARRIVAL_OUTCOME_UNKNOWN"}),
+        }
+        if stage not in configs:
+            raise ValueError("Unsupported transfer stage")
+        domain, version, role, event_id, table, codes = configs[stage]
+        context = {"run_id", "handoff_id", "contract_id", "contract_version",
+                   "from_step", "to_step", "sent_event_id", "artifact_id",
+                   "artifact_version_id", "attempt_number", "retry_of_handoff_id"}
+        required = context | {role}
+        if role == "sender_id":
+            required |= {"content_sha256", "size_bytes"}
+        if not isinstance(expected, dict) or not required.issubset(expected):
+            return {"status": "UNKNOWN", "reason": "expected_context_unavailable"}
+        fields = context | {role, event_id, "key_id", "version", "stage",
+                            "content_sha256", "size_bytes"}
+        if codes:
+            fields.add("code")
+        if stage == "sender_dispatch":
+            fields.add("observation_id")
+        try:
+            if not isinstance(report, dict) or set(report) != {"body", "signature"}:
+                raise ValueError("Invalid report")
+            body = report["body"]
+            if not isinstance(body, dict) or set(body) != fields:
+                raise ValueError("Invalid fields")
+            if body["stage"] != stage or body["version"] != version:
+                raise ValueError("Invalid stage or version")
+            if codes and body["code"] not in codes:
+                raise ValueError("Invalid outcome")
+            for name in fields - {"version", "stage", "code", "attempt_number",
+                                  "retry_of_handoff_id", "content_sha256", "size_bytes"}:
+                if not isinstance(body[name], str) or not IDENTIFIER.fullmatch(body[name]):
+                    raise ValueError("Invalid identifier")
+            retry = body["retry_of_handoff_id"]
+            if retry is not None and (not isinstance(retry, str) or not IDENTIFIER.fullmatch(retry)):
+                raise ValueError("Invalid retry identifier")
+            if type(body["attempt_number"]) is not int or not 1 <= body["attempt_number"] <= 5:
+                raise ValueError("Invalid attempt")
+            sha, size = body["content_sha256"], body["size_bytes"]
+            if stage == "receiver_arrival" and body["code"] != "ARRIVAL_OBSERVED":
+                if sha is not None or size is not None:
+                    raise ValueError("Unexpected measurement")
+            elif (not isinstance(sha, str) or not DIGEST.fullmatch(sha)
+                  or type(size) is not int or not 0 <= size <= MAX_BYTES):
+                raise ValueError("Invalid measurement")
+            signature = base64.b64decode(report["signature"], validate=True)
+            if len(signature) != 64:
+                raise ValueError("Invalid signature length")
+            payload = domain + json.dumps(body, sort_keys=True, separators=(",", ":"),
+                                          ensure_ascii=True, allow_nan=False).encode("ascii")
+        except (ValueError, TypeError, KeyError):
+            return {"status": "ALERT", "reason": "malformed_transfer_event"}
+        if any(k not in fields or body[k] != v for k, v in expected.items()):
+            return {"status": "ALERT", "reason": "context_mismatch"}
+        try:
+            InvalidSignature, _, PublicKey = _crypto()
+            with self._connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                key = conn.execute(
+                    f"SELECT public_key,revoked FROM {table} WHERE {role}=? AND key_id=?",
+                    (body[role], body["key_id"])).fetchone()
+                if key is None or key[1]:
+                    conn.rollback()
+                    return {"status": "UNKNOWN" if key is None else "ALERT",
+                            "reason": "untrusted_transfer_key" if key is None else "revoked_transfer_key"}
+                try:
+                    PublicKey.from_public_bytes(key[0]).verify(signature, payload)
+                except (InvalidSignature, ValueError, TypeError):
+                    conn.rollback()
+                    return {"status": "ALERT", "reason": "invalid_signature"}
+                try:
+                    conn.execute(
+                        "INSERT INTO accepted_transfer_events VALUES(?,?,?,?,?,?,?)",
+                        (body[event_id], stage, body[role], body["run_id"],
+                         body["handoff_id"], body["artifact_id"], body["attempt_number"]))
+                except sqlite3.IntegrityError:
+                    conn.rollback()
+                    return {"status": "ALERT", "reason": "transfer_event_replay_or_fork"}
+                conn.commit()
+                return {"status": "VERIFIED_SIGNATURE", "code": body.get("code"),
+                        "stage": stage}
+        except (sqlite3.DatabaseError, OSError, RuntimeError, ValueError, TypeError):
+            return {"status": "UNKNOWN", "reason": "registry_or_crypto_unavailable"}
