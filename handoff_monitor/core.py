@@ -273,3 +273,17 @@ def compare_handoff(plan, sent, received, *, sender_files=None, receiver_files=N
         issues.append(finding("UNVERIFIABLE", "UNKNOWN", explanation="No measured evidence"))
         verdict = "UNKNOWN"
     return {"handoff_id": sent.get("handoff_id"), "verdict": verdict, "findings": issues}
+
+
+def merge_transfer_result(local, transfer):
+    """Add scoped authenticated observations without weakening local findings."""
+    merged = dict(local, transfer_result=transfer)
+    merged["findings"] = list(local.get("findings", []))
+    status = transfer["status"]
+    if status != "VERIFIED":
+        verdict = "ALERT" if status == "ALERT" else "UNKNOWN"
+        merged["findings"].append(finding(transfer["code"], verdict,
+                                         explanation="Signed transfer evidence"))
+        if verdict == "ALERT" or local["verdict"] != "ALERT":
+            merged["verdict"] = verdict
+    return merged

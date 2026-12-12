@@ -12,7 +12,8 @@ from .core import finding
 def compare_journey_complete_validated(
         plan, handoffs, *, file_evidence=None,
         outcome_reports_by_handoff=None, receiver_registry=None,
-        receiver_ids_by_handoff=None):
+        receiver_ids_by_handoff=None, transfer_evidence_by_handoff=None,
+        transfer_registry=None, sender_ids_by_handoff=None):
     """Combine strict journey checks with supported local format checks per hop.
 
     file_evidence maps handoff_id -> {"sender_files": ..., "receiver_files": ...}.
@@ -73,6 +74,39 @@ def compare_journey_complete_validated(
         scope="validated_local_format_and_journey_only",
         custody_status="UNKNOWN" if verdict != "ALERT"
         else "NOT_EVALUATED_DUE_TO_ALERT")
+    if transfer_evidence_by_handoff is not None:
+        from .custody import compare_transfer_evidence
+        from .core import merge_transfer_result
+        mappings = (transfer_evidence_by_handoff, sender_ids_by_handoff,
+                    receiver_ids_by_handoff)
+        if any(not isinstance(m, dict) or set(m) - set(observed_ids) for m in mappings):
+            result["findings"] = result["findings"] + [
+                finding("INVALID_TRANSFER_CONFIGURATION", "ALERT")]
+            result["verdict"] = "ALERT"
+            return result
+        if result["verdict"] != "ALERT":
+            transfers = {}
+            for index, hop in enumerate(handoffs):
+                sent = hop["sent"]
+                hid = sent["handoff_id"]
+                transfer = compare_transfer_evidence(
+                    plan, sent, registry=transfer_registry,
+                    evidence_by_artifact=transfer_evidence_by_handoff.get(hid, {}),
+                    expected_sender_id=sender_ids_by_handoff.get(hid),
+                    expected_receiver_id=receiver_ids_by_handoff.get(hid))
+                transfers[hid] = transfer
+                enhanced[index] = merge_transfer_result(enhanced[index], transfer)
+            statuses = [t["status"] for t in transfers.values()]
+            result["transfer_edge_results"] = transfers
+            result["transfer_journey_status"] = (
+                "ALERT" if "ALERT" in statuses else
+                "UNKNOWN" if not statuses or "UNKNOWN" in statuses else "VERIFIED")
+            if result["transfer_journey_status"] == "ALERT":
+                result["verdict"] = "ALERT"
+            elif result["transfer_journey_status"] == "UNKNOWN":
+                result["verdict"] = "UNKNOWN"
+        else:
+            result["transfer_journey_status"] = "NOT_EVALUATED_JOURNEY_ALERT"
     # Signed receiver observations are a separate, explicit opt-in. The
     # legacy journey/format behavior is unchanged when no reports are given.
     if outcome_reports_by_handoff is None:

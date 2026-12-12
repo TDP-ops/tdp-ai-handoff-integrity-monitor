@@ -16,7 +16,9 @@ def compare_handoff_validated(plan, sent, received, **kwargs):
 
 def compare_handoff_complete_validated(plan, sent, received, *,
                                        sender_files=None, receiver_files=None,
-                                       formula_change_policies=None, **kwargs):
+                                       formula_change_policies=None, transfer_evidence=None,
+                                       transfer_registry=None, expected_sender_id=None,
+                                       expected_receiver_id=None, **kwargs):
     """Recommended schema-first single-hop API with local format evidence.
 
     Performs existing strict validation, then scoped local format, PDF,
@@ -28,10 +30,18 @@ def compare_handoff_complete_validated(plan, sent, received, *,
     legacy behavior and the frozen 155-case benchmark.
     """
     from .format_handoff import compare_handoff_with_format_health
-    return compare_handoff_with_format_health(
+    local = compare_handoff_with_format_health(
         plan, sent, received,
         sender_files=sender_files, receiver_files=receiver_files,
         formula_change_policies=formula_change_policies, **kwargs)
+    if transfer_evidence is None or local['verdict'] == 'ALERT':
+        return local
+    from .custody import compare_transfer_evidence
+    from .core import merge_transfer_result
+    transfer = compare_transfer_evidence(
+        plan, sent, registry=transfer_registry, evidence_by_artifact=transfer_evidence,
+        expected_sender_id=expected_sender_id, expected_receiver_id=expected_receiver_id)
+    return merge_transfer_result(local, transfer)
 
 
 def compare_handoff_with_summary_validated(plan, sent, received, *, summary_review, **kwargs):
@@ -43,14 +53,17 @@ def compare_handoff_with_summary_validated(plan, sent, received, *, summary_revi
 def compare_journey_complete_validated(
         plan, handoffs, *, file_evidence=None,
         outcome_reports_by_handoff=None, receiver_registry=None,
-        receiver_ids_by_handoff=None):
+        receiver_ids_by_handoff=None, transfer_evidence_by_handoff=None,
+        transfer_registry=None, sender_ids_by_handoff=None):
     """Validated multi-hop format and optional signed receiver observations."""
     from .journey_complete import compare_journey_complete_validated as validated
     return validated(
         plan, handoffs, file_evidence=file_evidence,
         outcome_reports_by_handoff=outcome_reports_by_handoff,
         receiver_registry=receiver_registry,
-        receiver_ids_by_handoff=receiver_ids_by_handoff)
+        receiver_ids_by_handoff=receiver_ids_by_handoff,
+        transfer_evidence_by_handoff=transfer_evidence_by_handoff,
+        transfer_registry=transfer_registry, sender_ids_by_handoff=sender_ids_by_handoff)
 
 
 def compare_journey_validated(plan, handoffs, *, file_evidence=None):
