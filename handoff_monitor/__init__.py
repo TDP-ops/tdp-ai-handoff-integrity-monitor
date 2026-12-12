@@ -59,7 +59,27 @@ def compare_journey_validated(plan, handoffs, *, file_evidence=None):
     return validated(plan, handoffs, file_evidence=file_evidence)
 
 
+def observe_dispatch(*, plan, sent, artifact_id, file_path,
+                     sender_id, key_id, private_key, dispatch):
+    """Public sender boundary: invoke the configured transport and sign its outcome."""
+    from .sender_adapter import observe_dispatch as observe
+    return observe(
+        plan=plan, sent=sent, artifact_id=artifact_id, file_path=file_path,
+        sender_id=sender_id, key_id=key_id, private_key=private_key,
+        dispatch=dispatch)
+
+
+def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
+                    private_key, receive):
+    """Public receiver boundary: invoke the configured receiver and sign its observation."""
+    from .receiver_adapter import observe_arrival as observe
+    return observe(
+        plan=plan, sent=sent, artifact_id=artifact_id, receiver_id=receiver_id,
+        key_id=key_id, private_key=private_key, receive=receive)
+
+
 __all__ = [
+    "observe_dispatch", "observe_arrival",
     "compare_handoff_validated", "compare_handoff_complete_validated",
     "compare_handoff_with_summary_validated",
     "compare_journey_validated", "compare_journey_complete_validated",
