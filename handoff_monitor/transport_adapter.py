@@ -3,6 +3,9 @@
 Bind the existing application's transport functions once per participant.
 No transport protocol, private key exchange or automatic retry is introduced.
 """
+import os
+import stat
+from pathlib import Path
 from types import MappingProxyType
 
 from .sender_adapter import observe_dispatch
@@ -74,3 +77,39 @@ class ObservedReceiver:
         report = observe_arrival(plan=plan, sent=sent, artifact_id=artifact_id,
                                  receive=receive, **self._identity)
         return data, report
+
+
+def discover_transfer_logs(sources):
+    """Inspect explicitly authorized log paths without reading their contents.
+
+    Sources map stable source identifiers to local log paths. Discovery only
+    establishes availability, not the format, authenticity or transfer outcome.
+    No directory scanning, network requests or writes are performed.
+    """
+    from collections.abc import Mapping
+
+    if not isinstance(sources, Mapping):
+        raise TypeError("Sources must map identifiers to authorized log paths")
+    results = {}
+    for source_id, location in sources.items():
+        if not isinstance(source_id, str) or not source_id.strip():
+            raise ValueError("Invalid transfer source identifier")
+        try:
+            path = Path(location)
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                status = "UNSUPPORTED_PATH"
+            elif not os.access(path, os.R_OK):
+                status = "ACCESS_DENIED"
+            else:
+                status = "AVAILABLE"
+        except FileNotFoundError:
+            status = "NOT_FOUND"
+        except PermissionError:
+            status = "ACCESS_DENIED"
+        except (TypeError, ValueError):
+            status = "INVALID_PATH"
+        except OSError:
+            status = "SOURCE_UNAVAILABLE"
+        results[source_id] = {"status": status}
+    return results
