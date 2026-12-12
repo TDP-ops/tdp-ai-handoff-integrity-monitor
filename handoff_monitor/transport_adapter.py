@@ -480,7 +480,8 @@ def _normalize_transfer_candidate(candidate, stage):
                     for field in TRANSFER_EVENT_CONTEXT_FIELDS},
         "participant_id": deepcopy(body[participant_field]),
         "event_id": deepcopy(body[event_field]),
-        "observation_id": deepcopy(body.get("observation_id")),
+        "observation_id": (deepcopy(body["observation_id"])
+                           if stage == "sender_dispatch" else None),
         "key_id": deepcopy(body["key_id"]),
         "measurement": {field: deepcopy(body[field])
                         for field in TRANSFER_EVENT_MEASUREMENT_FIELDS},
@@ -492,3 +493,12 @@ def _normalize_transfer_candidate(candidate, stage):
 def normalize_dispatch_event(candidate):
     """Normalize a collected sender dispatch without asserting its authenticity."""
     return _normalize_transfer_candidate(candidate, "sender_dispatch")
+
+
+def normalize_arrival_event(candidate):
+    """Normalize a collected receiver arrival without asserting its authenticity.
+
+    Preserve the receiver's actual measurement, including explicit nulls
+    for negative or indeterminate outcomes. Never substitute sender bytes.
+    """
+    return _normalize_transfer_candidate(candidate, "receiver_arrival")
