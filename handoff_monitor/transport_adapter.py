@@ -358,11 +358,17 @@ class TransferLogCollector:
 
     def poll(self):
         results = {}
+        readiness = inspect_transfer_sources(self._sources)
         for source_id in self._sources:
+            source = readiness[source_id]
+            if source["status"] != "READY":
+                results[source_id] = {**source, "events": []}
+                continue
             snapshot = read_transfer_log(
                 self._sources, source_id, max_bytes=self._max_bytes)
             if snapshot["status"] != "READ":
-                results[source_id] = {**snapshot, "events": []}
+                results[source_id] = {**snapshot, "format": source["format"],
+                                      "events": []}
                 continue
             records = snapshot["records"]
             fingerprints = tuple(
@@ -380,7 +386,8 @@ class TransferLogCollector:
                 generation += 1
             if fingerprints[:len(previous)] != previous:
                 results[source_id] = {
-                    "status": "LOG_CHANGED", "retryable": False, "events": []}
+                    "status": "LOG_CHANGED", "retryable": False,
+                    "format": source["format"], "events": []}
                 continue
             extracted = extract_transfer_events(records[len(previous):])
             for event in extracted["events"]:
@@ -389,6 +396,7 @@ class TransferLogCollector:
                 event["source_generation"] = generation
             results[source_id] = {
                 "status": "COLLECTED", "retryable": False,
+                "format": source["format"],
                 "source_generation": generation, "rotation_detected": rotated,
                 "events": extracted["events"],
                 "ignored_indices": [i + len(previous)
