@@ -3,6 +3,7 @@
 Bind the existing application's transport functions once per participant.
 No transport protocol, private key exchange or automatic retry is introduced.
 """
+import errno
 import os
 import stat
 from pathlib import Path
@@ -98,18 +99,12 @@ def discover_transfer_logs(sources):
             path = Path(location)
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode):
-                status = "UNSUPPORTED_PATH"
+                result = {"status": "UNSUPPORTED_PATH", "retryable": False}
             else:
-                status = check_transfer_log_access(sources, source_id)["status"]
-        except FileNotFoundError:
-            status = "NOT_FOUND"
-        except PermissionError:
-            status = "ACCESS_DENIED"
-        except (TypeError, ValueError):
-            status = "INVALID_PATH"
-        except OSError:
-            status = "SOURCE_UNAVAILABLE"
-        results[source_id] = {"status": status}
+                result = check_transfer_log_access(sources, source_id)
+        except (OSError, TypeError, ValueError) as exc:
+            result = _log_access_failure(exc)
+        results[source_id] = result
     return results
 
 
@@ -166,11 +161,26 @@ def check_transfer_log_access(sources, source_id):
     try:
         with open_transfer_log(sources, source_id):
             return {"status": "AVAILABLE"}
-    except PermissionError:
-        return {"status": "ACCESS_DENIED"}
-    except FileNotFoundError:
-        return {"status": "NOT_FOUND"}
-    except (TypeError, ValueError):
-        return {"status": "INVALID_SOURCE"}
-    except OSError:
-        return {"status": "SOURCE_UNAVAILABLE"}
+    except (OSError, TypeError, ValueError) as exc:
+        return _log_access_failure(exc)
+
+
+def _log_access_failure(exc):
+    """Classify source failures without inferring a transfer outcome."""
+    if isinstance(exc, PermissionError):
+        status, retryable = "ACCESS_DENIED", False
+    elif isinstance(exc, FileNotFoundError):
+        status, retryable = "NOT_FOUND", True
+    elif isinstance(exc, (TypeError, ValueError)):
+        status, retryable = "INVALID_SOURCE", False
+    elif isinstance(exc, InterruptedError):
+        status, retryable = "SOURCE_INTERRUPTED", True
+    elif isinstance(exc, (TimeoutError, BlockingIOError)):
+        status, retryable = "SOURCE_TEMPORARILY_UNAVAILABLE", True
+    elif exc.errno in {errno.EAGAIN, errno.EBUSY, errno.EIO,
+                       getattr(errno, "ESTALE", -1),
+                       getattr(errno, "ETIMEDOUT", -1)}:
+        status, retryable = "SOURCE_TEMPORARILY_UNAVAILABLE", True
+    else:
+        status, retryable = "SOURCE_UNAVAILABLE", False
+    return {"status": status, "retryable": retryable}
