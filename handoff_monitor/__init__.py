@@ -91,7 +91,11 @@ def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
         key_id=key_id, private_key=private_key, receive=receive)
 
 
+from .transport_adapter import ObservedSender, ObservedReceiver
+
+
 __all__ = [
+    "ObservedSender", "ObservedReceiver",
     "observe_dispatch", "observe_arrival",
     "compare_handoff_validated", "compare_handoff_complete_validated",
     "compare_handoff_with_summary_validated",
