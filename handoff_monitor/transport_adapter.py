@@ -4,6 +4,7 @@ Bind the existing application's transport functions once per participant.
 No transport protocol, private key exchange or automatic retry is introduced.
 """
 import errno
+import json
 import os
 import stat
 from pathlib import Path
@@ -211,3 +212,56 @@ def inspect_transfer_sources(sources):
             result["status"] = "READY"
             result["retryable"] = False
     return results
+
+
+def read_transfer_log(sources, source_id, *, max_bytes=32 * 1024 * 1024):
+    """Read a bounded JSON or JSON Lines snapshot without modifying its source.
+
+    Return raw records only; no record is yet considered transfer evidence.
+    Invalid or incomplete snapshots never return partial records.
+    """
+    from collections.abc import Mapping
+
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer")
+    if not isinstance(sources, Mapping) or source_id not in sources:
+        return {"status": "INVALID_SOURCE", "records": [], "retryable": False}
+    configured = dict(sources)
+    recognized = recognize_transfer_log_format(configured[source_id])
+    if recognized["status"] != "FORMAT_RECOGNIZED":
+        return {"status": recognized["status"], "records": [], "retryable": False}
+    try:
+        with open_transfer_log(configured, source_id) as stream:
+            raw = stream.read(max_bytes + 1)
+    except (OSError, TypeError, ValueError) as exc:
+        return {**_log_access_failure(exc), "records": []}
+    if len(raw) > max_bytes:
+        return {"status": "LOG_SIZE_LIMIT", "records": [], "retryable": False}
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON key")
+            result[key] = value
+        return result
+
+    def reject_constant(value):
+        raise ValueError("Nonstandard JSON constant")
+
+    def parse(value):
+        return json.loads(value, object_pairs_hook=unique_object,
+                          parse_constant=reject_constant)
+
+    try:
+        decoded = raw.decode("utf-8")
+        if recognized["format"] == "JSON_LINES":
+            records = [parse(line) for line in decoded.split("\n") if line.strip()]
+        else:
+            value = parse(decoded)
+            records = value if isinstance(value, list) else [value]
+        if any(not isinstance(record, dict) for record in records):
+            raise ValueError("Log records must be JSON objects")
+    except (ValueError, RecursionError):
+        return {"status": "LOG_CONTENT_INVALID", "records": [], "retryable": False}
+    return {"status": "READ", "records": records, "retryable": False}
