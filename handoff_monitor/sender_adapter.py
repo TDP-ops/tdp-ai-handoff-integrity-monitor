@@ -75,3 +75,59 @@ def observe_and_sign(*, plan, sent, artifact_id, file_path,
         allow_nan=False).encode("ascii")
     return {"body": body,
             "signature": base64.b64encode(private_key.sign(payload)).decode("ascii")}
+
+
+DISPATCH_DOMAIN = b"TDP-AI-HANDOFF-SENDER-DISPATCH-V1\x00"
+
+
+def observe_dispatch(*, plan, sent, artifact_id, file_path,
+                     sender_id, key_id, private_key, dispatch):
+    """Observe a transport operation on the exact measured artifact bytes.
+
+    The trusted transport adapter receives immutable bytes and the intended
+    destination. It returns True only on confirmed transport acceptance,
+    False on explicit rejection, or None when acceptance is indeterminate.
+    Acceptance is not evidence of receipt by the destination.
+    """
+    import hashlib
+
+    if not callable(dispatch):
+        raise TypeError("Dispatch adapter must be callable")
+    observation = observe_and_sign(
+        plan=plan, sent=sent, artifact_id=artifact_id, file_path=file_path,
+        sender_id=sender_id, key_id=key_id, private_key=private_key)
+    source = observation["body"]
+    # Read at most the previously measured size plus one byte. Never dispatch
+    # bytes that differ from the signed source observation.
+    with Path(file_path).open("rb") as stream:
+        data = stream.read(source["size_bytes"] + 1)
+    if (len(data) != source["size_bytes"]
+            or hashlib.sha256(data).hexdigest() != source["content_sha256"]):
+        raise ValueError("Artifact changed before dispatch")
+    try:
+        outcome = dispatch(data, source["to_step"])
+    except Exception:
+        # A transport exception may occur after acceptance. Do not retry
+        # automatically or claim that nothing was sent.
+        code = "DISPATCH_OUTCOME_UNKNOWN"
+    else:
+        if outcome is True:
+            code = "TRANSPORT_ACCEPTED"
+        elif outcome is False:
+            code = "TRANSPORT_REJECTED"
+        else:
+            code = "DISPATCH_OUTCOME_UNKNOWN"
+    body = dict(source)
+    body.update(
+        version="tdp-sender-dispatch-v1",
+        stage="sender_dispatch",
+        dispatch_id="DSP-" + secrets.token_hex(16),
+        code=code,
+    )
+    payload = DISPATCH_DOMAIN + json.dumps(
+        body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+        allow_nan=False).encode("ascii")
+    return {"observation": observation,
+            "dispatch": {"body": body,
+                         "signature": base64.b64encode(
+                             private_key.sign(payload)).decode("ascii")}}
