@@ -99,10 +99,8 @@ def discover_transfer_logs(sources):
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode):
                 status = "UNSUPPORTED_PATH"
-            elif not os.access(path, os.R_OK):
-                status = "ACCESS_DENIED"
             else:
-                status = "AVAILABLE"
+                status = check_transfer_log_access(sources, source_id)["status"]
         except FileNotFoundError:
             status = "NOT_FOUND"
         except PermissionError:
@@ -158,3 +156,21 @@ def open_transfer_log(sources, source_id):
         os.close(fd)
         raise
     return stream
+
+
+def check_transfer_log_access(sources, source_id):
+    """Check effective read access using the same safe opener as the reader.
+
+    No log contents are consumed. A later open must still enforce permissions.
+    """
+    try:
+        with open_transfer_log(sources, source_id):
+            return {"status": "AVAILABLE"}
+    except PermissionError:
+        return {"status": "ACCESS_DENIED"}
+    except FileNotFoundError:
+        return {"status": "NOT_FOUND"}
+    except (TypeError, ValueError):
+        return {"status": "INVALID_SOURCE"}
+    except OSError:
+        return {"status": "SOURCE_UNAVAILABLE"}
