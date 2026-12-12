@@ -1,7 +1,6 @@
 name: Uncertainty baseline audit
 on:
-  push:
-    branches: [audit/unknown-resolution]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
