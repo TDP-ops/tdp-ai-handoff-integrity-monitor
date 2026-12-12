@@ -6,6 +6,7 @@ No transport protocol, private key exchange or automatic retry is introduced.
 import errno
 import hashlib
 import json
+import math
 import os
 import stat
 from pathlib import Path
@@ -261,9 +262,15 @@ def read_transfer_log(sources, source_id, *, max_bytes=32 * 1024 * 1024):
     def reject_constant(value):
         raise ValueError("Nonstandard JSON constant")
 
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("Nonfinite JSON number")
+        return number
+
     def parse(value):
         return json.loads(value, object_pairs_hook=unique_object,
-                          parse_constant=reject_constant)
+                          parse_constant=reject_constant, parse_float=finite_float)
 
     try:
         decoded = raw.decode("utf-8")
