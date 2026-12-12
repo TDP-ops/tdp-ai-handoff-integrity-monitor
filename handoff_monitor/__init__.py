@@ -91,11 +91,17 @@ def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
         key_id=key_id, private_key=private_key, receive=receive)
 
 
+def inspect_transfer_sources(sources):
+    """Inspect authorized log sources without reading transfer evidence."""
+    from .transport_adapter import inspect_transfer_sources as inspect
+    return inspect(sources)
+
+
 from .transport_adapter import ObservedSender, ObservedReceiver
 
 
 __all__ = [
-    "ObservedSender", "ObservedReceiver",
+    "ObservedSender", "ObservedReceiver", "inspect_transfer_sources",
     "observe_dispatch", "observe_arrival",
     "compare_handoff_validated", "compare_handoff_complete_validated",
     "compare_handoff_with_summary_validated",

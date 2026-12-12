@@ -184,3 +184,29 @@ def _log_access_failure(exc):
     else:
         status, retryable = "SOURCE_UNAVAILABLE", False
     return {"status": status, "retryable": retryable}
+
+
+def inspect_transfer_sources(sources):
+    """Combine discovery, format recognition and effective read access.
+
+    Results describe source readiness only; they never assert delivery.
+    The existing comparison APIs remain independent of source inspection.
+    """
+    from collections.abc import Mapping
+
+    if not isinstance(sources, Mapping):
+        raise TypeError("Sources must map identifiers to authorized log paths")
+    configured = dict(sources)
+    results = discover_transfer_logs(configured)
+    for source_id, result in results.items():
+        if result["status"] != "AVAILABLE":
+            continue
+        recognized = recognize_transfer_log_format(configured[source_id])
+        result["format"] = recognized["format"]
+        if recognized["status"] != "FORMAT_RECOGNIZED":
+            result["status"] = recognized["status"]
+            result["retryable"] = False
+        else:
+            result["status"] = "READY"
+            result["retryable"] = False
+    return results
