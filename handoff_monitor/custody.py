@@ -245,3 +245,108 @@ def compare_handoff_with_custody(
     else:
         base["receiver_status"] = "UNKNOWN"
     return base
+
+
+def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
+                              expected_sender_id, expected_receiver_id):
+    """Correlate independently pinned sender and receiver observations.
+
+    This scoped result does not replace the core integrity or policy verdict.
+    """
+    from .validation import _validators
+
+    def result(status, code, artifacts=None):
+        return {"status": status, "code": code, "artifacts": artifacts or {}}
+
+    validators = _validators()
+    if (not validators["run_plan"].is_valid(plan)
+            or not validators["event"].is_valid(sent)
+            or sent["manifest_role"] != "sent"
+            or sent["run_id"] != plan["run_id"]):
+        return result("ALERT", "INVALID_MANIFEST")
+    contracts = [c for c in plan["contracts"] if (
+        c["contract_id"], c["version"], c["from_step"], c["to_step"]) == (
+        sent["contract_id"], sent["contract_version"], sent["from_step"], sent["to_step"])]
+    if len(contracts) != 1 or sent.get("attempt_number", 1) > contracts[0].get("max_attempts", 1):
+        return result("ALERT", "CONTRACT_MISMATCH")
+    if (not callable(getattr(registry, "verify_transfer_event", None))
+            or not isinstance(expected_sender_id, str) or not expected_sender_id
+            or not isinstance(expected_receiver_id, str) or not expected_receiver_id):
+        return result("UNKNOWN", "TRANSFER_VERIFIER_UNAVAILABLE")
+    if not isinstance(evidence_by_artifact, dict):
+        return result("ALERT", "INVALID_TRANSFER_EVIDENCE")
+    inventory = {a["artifact_id"]: a for a in sent["artifacts"]}
+    if len(inventory) != len(sent["artifacts"]) or set(evidence_by_artifact) - set(inventory):
+        return result("ALERT", "TRANSFER_INVENTORY_MISMATCH")
+    required = set(contracts[0]["required_artifact_ids"])
+    required.update(a["artifact_id"] for a in sent["artifacts"] if a["required"])
+    results = {}
+    for aid in sorted(required | set(evidence_by_artifact)):
+        artifact = inventory.get(aid)
+        bundle = evidence_by_artifact.get(aid)
+        if artifact is None:
+            results[aid] = result("ALERT", "REQUIRED_SENDER_ARTIFACT_MISSING")
+            continue
+        if bundle is None:
+            results[aid] = result("UNKNOWN", "TRANSFER_EVIDENCE_MISSING")
+            continue
+        if not isinstance(bundle, dict) or set(bundle) - {"observation", "dispatch", "arrival"}:
+            results[aid] = result("ALERT", "INVALID_TRANSFER_EVIDENCE")
+            continue
+        context = {k: sent[k] for k in (
+            "run_id", "handoff_id", "contract_id", "contract_version", "from_step", "to_step")}
+        context.update(sent_event_id=sent["event_id"], artifact_id=aid,
+                       artifact_version_id=artifact["artifact_version_id"],
+                       attempt_number=sent.get("attempt_number", 1),
+                       retry_of_handoff_id=sent.get("retry_of_handoff_id"))
+        source = dict(context, sender_id=expected_sender_id)
+        if artifact.get("content_sha256") is None or artifact.get("size_bytes") is None:
+            results[aid] = result("UNKNOWN", "EXPECTED_SENDER_MEASUREMENT_MISSING")
+            continue
+        source.update(content_sha256=artifact["content_sha256"],
+                      size_bytes=artifact["size_bytes"])
+        checks = {}
+        for name, stage, expected in (
+                ("observation", "sender_local_observation", source),
+                ("dispatch", "sender_dispatch", source),
+                ("arrival", "receiver_arrival", dict(context, receiver_id=expected_receiver_id))):
+            report = bundle.get(name)
+            if report is None:
+                checks[name] = {"status": "UNKNOWN", "reason": name + "_missing"}
+                continue
+            checks[name] = registry.verify_transfer_event(report, stage=stage, expected=expected)
+        statuses = [check["status"] for check in checks.values()]
+        if "ALERT" in statuses:
+            status, code = "ALERT", "TRANSFER_EVIDENCE_INVALID"
+        else:
+            dispatch = checks["dispatch"]
+            arrival = checks["arrival"]
+            observed = arrival["status"] == "VERIFIED_SIGNATURE" and arrival.get("code") == "ARRIVAL_OBSERVED"
+            rejected = dispatch["status"] == "VERIFIED_SIGNATURE" and dispatch.get("code") == "TRANSPORT_REJECTED"
+            if observed and rejected:
+                status, code = "ALERT", "TRANSFER_EVIDENCE_CONFLICT"
+            elif rejected:
+                status, code = "ALERT", "TRANSPORT_REJECTED"
+            elif arrival["status"] == "VERIFIED_SIGNATURE" and arrival.get("code") == "ARRIVAL_REJECTED":
+                status, code = "ALERT", "ARRIVAL_REJECTED"
+            elif all(s == "VERIFIED_SIGNATURE" for s in statuses):
+                a = bundle["observation"]["body"]
+                d = bundle["dispatch"]["body"]
+                b = bundle["arrival"]["body"]
+                if a["observation_id"] != d["observation_id"] or a["key_id"] != d["key_id"]:
+                    status, code = "ALERT", "SENDER_OBSERVATION_CONFLICT"
+                elif observed and (b["content_sha256"], b["size_bytes"]) != (
+                        a["content_sha256"], a["size_bytes"]):
+                    status, code = "ALERT", "TRANSFER_BYTES_MISMATCH"
+                elif observed and dispatch.get("code") == "TRANSPORT_ACCEPTED":
+                    status, code = "VERIFIED", "MATCHING_TRANSFER_OBSERVATIONS"
+                else:
+                    status, code = "UNKNOWN", "TRANSFER_OUTCOME_UNCONFIRMED"
+            else:
+                status, code = "UNKNOWN", "TRANSFER_EVIDENCE_INCOMPLETE"
+        results[aid] = {"status": status, "code": code, "checks": checks}
+    if any(r["status"] == "ALERT" for r in results.values()):
+        return result("ALERT", "TRANSFER_ALERT", results)
+    if results and all(r["status"] == "VERIFIED" for r in results.values()):
+        return result("VERIFIED", "MATCHING_TRANSFER_OBSERVATIONS", results)
+    return result("UNKNOWN", "TRANSFER_UNCONFIRMED", results)
