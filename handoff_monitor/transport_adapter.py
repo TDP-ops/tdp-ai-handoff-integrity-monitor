@@ -3,6 +3,7 @@
 Bind the existing application's transport functions once per participant.
 No transport protocol, private key exchange or automatic retry is introduced.
 """
+from copy import deepcopy
 import errno
 import hashlib
 import json
@@ -450,3 +451,44 @@ def transfer_event_candidate_fields(stage):
         TRANSFER_EVENT_CONTEXT_FIELDS + TRANSFER_EVENT_STAGE_FIELDS[stage]
         + TRANSFER_EVENT_MEASUREMENT_FIELDS
         + ("version", "stage", "code", "key_id"))
+
+
+def _normalize_transfer_candidate(candidate, stage):
+    """Project native fields into the common candidate contract."""
+    if not isinstance(candidate, dict) or candidate.get("stage") != stage:
+        raise ValueError("Unexpected transfer candidate stage")
+    record = candidate.get("record")
+    if not isinstance(record, dict):
+        raise ValueError("Missing original transfer record")
+    body = record.get("body", record)
+    if not isinstance(body, dict) or body.get("stage") != stage:
+        raise ValueError("Original record stage mismatch")
+    if body.get("code") != candidate.get("code"):
+        raise ValueError("Original record outcome mismatch")
+    missing = transfer_event_candidate_fields(stage) - body.keys()
+    if missing:
+        raise ValueError("Missing native transfer fields: " + ", ".join(sorted(missing)))
+    participant_field, event_field, *_ = TRANSFER_EVENT_STAGE_FIELDS[stage]
+    return {
+        "version": TRANSFER_EVENT_NORMALIZED_VERSION,
+        "source_id": candidate.get("source_id"),
+        "source_generation": candidate.get("source_generation"),
+        "record_index": candidate.get("record_index"),
+        "stage": stage,
+        "code": body["code"],
+        "context": {field: deepcopy(body[field])
+                    for field in TRANSFER_EVENT_CONTEXT_FIELDS},
+        "participant_id": deepcopy(body[participant_field]),
+        "event_id": deepcopy(body[event_field]),
+        "observation_id": deepcopy(body.get("observation_id")),
+        "key_id": deepcopy(body["key_id"]),
+        "measurement": {field: deepcopy(body[field])
+                        for field in TRANSFER_EVENT_MEASUREMENT_FIELDS},
+        "original_record": deepcopy(record),
+        "authentication_status": "NOT_AUTHENTICATED",
+    }
+
+
+def normalize_dispatch_event(candidate):
+    """Normalize a collected sender dispatch without asserting its authenticity."""
+    return _normalize_transfer_candidate(candidate, "sender_dispatch")
