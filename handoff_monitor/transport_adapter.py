@@ -265,3 +265,48 @@ def read_transfer_log(sources, source_id, *, max_bytes=32 * 1024 * 1024):
     except (ValueError, RecursionError):
         return {"status": "LOG_CONTENT_INVALID", "records": [], "retryable": False}
     return {"status": "READ", "records": records, "retryable": False}
+
+
+def extract_transfer_events(records):
+    """Extract candidate transfer events using the existing engine vocabulary.
+
+    Preserve original records and their positions. Native signed reports and
+    flat records are accepted as candidates, not authenticated evidence.
+    Unrecognized records are counted rather than interpreted heuristically.
+    """
+    if not isinstance(records, list):
+        raise TypeError("Log records must be a list")
+    stages = {
+        "sender_dispatch": {
+            "TRANSPORT_ACCEPTED", "TRANSPORT_REJECTED",
+            "DISPATCH_OUTCOME_UNKNOWN"},
+        "receiver_arrival": {
+            "ARRIVAL_OBSERVED", "ARRIVAL_REJECTED",
+            "ARRIVAL_SIZE_UNSUPPORTED", "ARRIVAL_OUTCOME_UNKNOWN"},
+    }
+    events = []
+    ignored = []
+    invalid = []
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            invalid.append(index)
+            continue
+        body = record.get("body", record)
+        if not isinstance(body, dict):
+            invalid.append(index)
+            continue
+        stage = body.get("stage")
+        if not isinstance(stage, str) or stage not in stages:
+            ignored.append(index)
+            continue
+        code = body.get("code")
+        if (not isinstance(code, str) or code not in stages[stage]
+                or any(not isinstance(body.get(key), str)
+                       or not body[key].strip()
+                       for key in ("run_id", "handoff_id", "artifact_id"))):
+            invalid.append(index)
+            continue
+        events.append({"record_index": index, "stage": stage,
+                       "code": code, "record": record})
+    return {"events": events, "ignored_indices": ignored,
+            "invalid_indices": invalid}
