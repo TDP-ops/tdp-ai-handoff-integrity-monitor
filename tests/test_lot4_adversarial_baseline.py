@@ -25,7 +25,7 @@ CASES = (
     ("equal_binary_bytes", "PASS", None),
     ("equal_multichunk_bytes", "PASS", None),
     ("changed_receiver_bytes", "ALERT", "HASH_MISMATCH"),
-    ("missing_receiver_bytes", "UNKNOWN", "UNVERIFIABLE"),
+    ("missing_receiver_bytes", "UNKNOWN", "RECEIVER_PATH_MISSING"),
     ("receiver_not_checked", "UNKNOWN", "UNVERIFIABLE"),
 )
 

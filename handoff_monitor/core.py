@@ -228,7 +228,12 @@ def compare_handoff(plan, sent, received, *, sender_files=None, receiver_files=N
                 issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid, "No supported checks configured"))
             continue
         if aid not in sender_files or aid not in receiver_files:
-            issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid, "Both actual byte observations required"))
+            if aid not in sender_files:
+                issues.append(finding("SENDER_PATH_MISSING", "UNKNOWN", aid,
+                                      "Sender observation path not supplied"))
+            if aid not in receiver_files:
+                issues.append(finding("RECEIVER_PATH_MISSING", "UNKNOWN", aid,
+                                      "Receiver observation path not supplied"))
             continue
         try:
             sha_a, size_a = observe_file(sender_files[aid])
