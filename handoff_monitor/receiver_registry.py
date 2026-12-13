@@ -465,3 +465,53 @@ class ReceiverTrustRegistry:
             except BaseException:
                 conn.rollback()
                 raise
+
+
+    def verify_transfer_source(self, *, source_id, observed_location, stage,
+                               participant_id, key_id):
+        """Check collector-side location and signer against verifier policy.
+
+        observed_location must come from the collector configuration, not
+        the log body. This checks authorization, not cryptographic provenance.
+        """
+        from .receiver_evidence import IDENTIFIER
+        for value in (source_id, participant_id, key_id):
+            if not isinstance(value, str) or not IDENTIFIER.fullmatch(value):
+                return {"status": "ALERT", "reason": "invalid_source_identity"}
+        tables = {
+            "sender_dispatch": ("trusted_sender_keys", "sender_id"),
+            "receiver_arrival": ("trusted_keys", "receiver_id"),
+        }
+        if not isinstance(stage, str) or stage not in tables:
+            return {"status": "ALERT", "reason": "invalid_source_stage"}
+        try:
+            path = Path(observed_location)
+            if not path.is_absolute() or ".." in path.parts:
+                return {"status": "ALERT", "reason": "invalid_source_location"}
+            table, role = tables[stage]
+            with self._connection() as conn:
+                conn.execute("BEGIN")
+                rows = conn.execute(
+                    "SELECT stage,participant_id,key_id,location,revoked "
+                    "FROM trusted_transfer_sources WHERE source_id=?",
+                    (source_id,)).fetchall()
+                if not rows:
+                    return {"status": "UNKNOWN", "reason": "source_not_enrolled"}
+                matching = next((row for row in rows
+                                 if row[:3] == (stage, participant_id, key_id)), None)
+                if matching is None:
+                    return {"status": "ALERT", "reason": "source_signer_not_authorized"}
+                if matching[3] != str(path):
+                    return {"status": "ALERT", "reason": "source_location_mismatch"}
+                if matching[4]:
+                    return {"status": "ALERT", "reason": "source_revoked"}
+                key = conn.execute(
+                    f"SELECT revoked FROM {table} WHERE {role}=? AND key_id=?",
+                    (participant_id, key_id)).fetchone()
+                if key is None:
+                    return {"status": "UNKNOWN", "reason": "source_key_unavailable"}
+                if key[0]:
+                    return {"status": "ALERT", "reason": "source_key_revoked"}
+                return {"status": "AUTHORIZED_SOURCE", "reason": "source_policy_match"}
+        except (sqlite3.DatabaseError, OSError, TypeError, ValueError):
+            return {"status": "UNKNOWN", "reason": "source_registry_unavailable"}
