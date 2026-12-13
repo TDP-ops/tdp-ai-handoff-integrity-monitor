@@ -162,3 +162,54 @@ def read_collected_arrival(*, registry, expected):
     if not callable(getter):
         return {"status": "UNKNOWN", "reason": "arrival_registry_unavailable"}
     return getter(expected=expected)
+
+
+def verify_collected_arrival(*, plan, sent, artifact_id, receiver_id, registry):
+    """Bind authenticated arrival evidence to the expected transfer and bytes."""
+    from .validation import _validators
+    from .receiver_evidence import DIGEST
+
+    validators = _validators()
+    if (not validators["run_plan"].is_valid(plan)
+            or not validators["event"].is_valid(sent)
+            or sent["manifest_role"] != "sent"
+            or sent["run_id"] != plan["run_id"]):
+        return {"status": "ALERT", "reason": "invalid_sender_manifest"}
+    contracts = [c for c in plan["contracts"] if (
+        c["contract_id"], c["version"], c["from_step"], c["to_step"]) == (
+        sent["contract_id"], sent["contract_version"], sent["from_step"], sent["to_step"])]
+    attempt = sent.get("attempt_number", 1)
+    if len(contracts) != 1 or attempt > contracts[0].get("max_attempts", 1):
+        return {"status": "ALERT", "reason": "receiver_contract_mismatch"}
+    artifacts = [a for a in sent["artifacts"] if a["artifact_id"] == artifact_id]
+    if len(artifacts) != 1:
+        return {"status": "ALERT", "reason": "sender_artifact_missing_or_duplicated"}
+    if not isinstance(receiver_id, str) or not IDENTIFIER.fullmatch(receiver_id):
+        return {"status": "UNKNOWN", "reason": "expected_receiver_identity_unavailable"}
+    artifact = artifacts[0]
+    expected = {k: sent[k] for k in (
+        "run_id", "handoff_id", "contract_id", "contract_version", "from_step", "to_step")}
+    expected.update(sent_event_id=sent["event_id"], artifact_id=artifact_id,
+                    artifact_version_id=artifact["artifact_version_id"],
+                    attempt_number=attempt,
+                    retry_of_handoff_id=sent.get("retry_of_handoff_id"),
+                    receiver_id=receiver_id)
+    check = read_collected_arrival(registry=registry, expected=expected)
+    if check.get("status") != "VERIFIED_SIGNATURE":
+        return check
+    body = check["arrival"]["body"]
+    if body["code"] != "ARRIVAL_OBSERVED":
+        return check
+    sha, size = artifact.get("content_sha256"), artifact.get("size_bytes")
+    if sha is None or size is None:
+        return {**check, "status": "UNKNOWN", "reason": "expected_sender_measurement_missing",
+                "authentication_status": "VERIFIED_SIGNATURE"}
+    if (not isinstance(sha, str) or not DIGEST.fullmatch(sha)
+            or type(size) is not int or size < 0):
+        return {**check, "status": "ALERT", "reason": "invalid_expected_sender_measurement"}
+    if size > MAX_BYTES:
+        return {**check, "status": "UNKNOWN", "reason": "sender_measurement_size_unsupported"}
+    if (body["content_sha256"], body["size_bytes"]) != (sha, size):
+        return {**check, "status": "ALERT", "reason": "arrival_bytes_mismatch",
+                "authentication_status": "VERIFIED_SIGNATURE"}
+    return {**check, "measurement_status": "MATCHES_EXPECTED"}
