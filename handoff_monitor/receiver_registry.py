@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS accepted_transfer_events (
  attempt_number INTEGER NOT NULL,
  UNIQUE(stage, participant_id, run_id, handoff_id, artifact_id, attempt_number)
 );
+CREATE TABLE IF NOT EXISTS accepted_transfer_fingerprints (
+ event_id TEXT PRIMARY KEY,
+ report_sha256 TEXT NOT NULL CHECK(length(report_sha256)=64)
+);
 CREATE TABLE IF NOT EXISTS accepted_receipts (
  receipt_id TEXT PRIMARY KEY,
  receiver_id TEXT NOT NULL,
@@ -319,7 +323,7 @@ class ReceiverTrustRegistry:
             if cursor.rowcount != 1:
                 raise ValueError("Unknown sender key identity")
 
-    def verify_transfer_event(self, report, *, stage, expected, source_policy=None, record_event=True):
+    def verify_transfer_event(self, report, *, stage, expected, source_policy=None, record_event=True, allow_identical_duplicate=False):
         """Authenticate and atomically record a contextual transfer observation."""
         from .receiver_evidence import IDENTIFIER, DIGEST, MAX_BYTES, _crypto
         from .sender_adapter import DOMAIN, DISPATCH_DOMAIN
@@ -420,13 +424,30 @@ class ReceiverTrustRegistry:
                     conn.rollback()
                     return {"status": "VERIFIED_SIGNATURE", "code": body.get("code"),
                             "stage": stage}
+                fingerprint = hashlib.sha256(payload + signature).hexdigest()
                 try:
                     conn.execute(
                         "INSERT INTO accepted_transfer_events VALUES(?,?,?,?,?,?,?)",
                         (body[event_id], stage, body[role], body["run_id"],
                          body["handoff_id"], body["artifact_id"], body["attempt_number"]))
+                    conn.execute(
+                        "INSERT INTO accepted_transfer_fingerprints VALUES(?,?)",
+                        (body[event_id], fingerprint))
                 except sqlite3.IntegrityError:
                     conn.rollback()
+                    if allow_identical_duplicate:
+                        existing = conn.execute(
+                            "SELECT f.report_sha256 FROM accepted_transfer_fingerprints f "
+                            "JOIN accepted_transfer_events e ON e.event_id=f.event_id "
+                            "WHERE e.event_id=? AND e.stage=? AND e.participant_id=? "
+                            "AND e.run_id=? AND e.handoff_id=? AND e.artifact_id=? "
+                            "AND e.attempt_number=?",
+                            (body[event_id], stage, body[role], body["run_id"],
+                             body["handoff_id"], body["artifact_id"],
+                             body["attempt_number"])).fetchone()
+                        if existing is not None and hmac.compare_digest(existing[0], fingerprint):
+                            return {"status": "VERIFIED_SIGNATURE", "code": body.get("code"),
+                                    "stage": stage, "duplicate": True}
                     return {"status": "ALERT", "reason": "transfer_event_replay_or_fork"}
                 conn.commit()
                 return {"status": "VERIFIED_SIGNATURE", "code": body.get("code"),
