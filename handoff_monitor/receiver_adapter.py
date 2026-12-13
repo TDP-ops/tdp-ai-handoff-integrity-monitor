@@ -195,9 +195,12 @@ def _check_collected_arrival(*, plan, sent, artifact_id, receiver_id, registry):
                     retry_of_handoff_id=sent.get("retry_of_handoff_id"),
                     receiver_id=receiver_id)
     check = read_collected_arrival(registry=registry, expected=expected)
-    if check.get("status") != "VERIFIED_SIGNATURE":
+    if not isinstance(check, dict) or check.get("status") != "VERIFIED_SIGNATURE":
         return check
-    body = check["arrival"]["body"]
+    report = check.get("arrival")
+    body = report.get("body") if isinstance(report, dict) else None
+    if not isinstance(body, dict) or body.get("code") != check.get("code"):
+        return {**check, "status": "ALERT", "reason": "invalid_arrival_registry_result"}
     if body["code"] != "ARRIVAL_OBSERVED":
         return check
     sha, size = artifact.get("content_sha256"), artifact.get("size_bytes")
