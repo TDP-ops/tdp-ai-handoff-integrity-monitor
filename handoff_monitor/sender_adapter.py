@@ -131,3 +131,15 @@ def observe_dispatch(*, plan, sent, artifact_id, file_path,
             "dispatch": {"body": body,
                          "signature": base64.b64encode(
                              private_key.sign(payload)).decode("ascii")}}
+
+
+def read_collected_dispatch(*, registry, expected):
+    """Read authenticated dispatch evidence without invoking transport.
+
+    The expected context and measurements must be supplied independently by
+    the verifier. Never create a sender observation from a dispatch report.
+    """
+    getter = getattr(registry, "get_pending_dispatch", None)
+    if not callable(getter):
+        return {"status": "UNKNOWN", "reason": "dispatch_registry_unavailable"}
+    return getter(expected=expected)
