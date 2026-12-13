@@ -154,3 +154,11 @@ def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
         allow_nan=False).encode("ascii")
     return {"body": body,
             "signature": base64.b64encode(private_key.sign(payload)).decode("ascii")}
+
+
+def read_collected_arrival(*, registry, expected):
+    """Read authenticated arrival evidence without invoking the receiver."""
+    getter = getattr(registry, "get_pending_arrival", None)
+    if not callable(getter):
+        return {"status": "UNKNOWN", "reason": "arrival_registry_unavailable"}
+    return getter(expected=expected)

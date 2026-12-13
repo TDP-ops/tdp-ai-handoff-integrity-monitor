@@ -906,3 +906,40 @@ class ReceiverTrustRegistry:
             return {**check, "dispatch": report, "source_id": source_id}
         except (sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError):
             return {"status": "UNKNOWN", "reason": "pending_registry_unavailable"}
+
+
+    def get_pending_arrival(self, *, expected):
+        """Retrieve and reauthenticate a retained arrival, without consuming it."""
+        from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+        required = set(TRANSFER_EVENT_CONTEXT_FIELDS) | {"receiver_id"}
+        if not isinstance(expected, dict) or set(expected) != required:
+            return {"status": "UNKNOWN", "reason": "expected_context_unavailable"}
+        try:
+            identity = tuple(expected[k] for k in (
+                "run_id", "handoff_id", "artifact_id", "attempt_number"))
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT participant_id,report_json,source_id,source_location "
+                    "FROM pending_transfer_evidence WHERE stage='receiver_arrival' "
+                    "AND run_id=? AND handoff_id=? AND artifact_id=? AND attempt_number=?",
+                    identity).fetchall()
+                closed = conn.execute(
+                    "SELECT reason FROM closed_pending_transfers WHERE run_id=? "
+                    "AND handoff_id=? AND artifact_id=? AND attempt_number=?",
+                    identity).fetchone()
+            if closed is not None:
+                return {"status": "UNKNOWN", "reason": "transfer_evidence_expired"}
+            if not rows:
+                return {"status": "UNKNOWN", "reason": "arrival_evidence_missing"}
+            if len(rows) != 1 or rows[0][0] != expected["receiver_id"]:
+                return {"status": "ALERT", "reason": "pending_receiver_conflict"}
+            _, raw, source_id, location = rows[0]
+            report = json.loads(raw)
+            check = self.verify_transfer_event(
+                report, stage="receiver_arrival", expected=expected,
+                source_policy=(source_id, location), record_event=False)
+            if check["status"] != "VERIFIED_SIGNATURE":
+                return check
+            return {**check, "arrival": report, "source_id": source_id}
+        except (sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError):
+            return {"status": "UNKNOWN", "reason": "pending_registry_unavailable"}
