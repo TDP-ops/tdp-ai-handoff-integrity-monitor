@@ -349,13 +349,20 @@ class TransferLogCollector:
     cycle; no background thread or external service is required.
     """
 
-    def __init__(self, sources, *, max_bytes=32 * 1024 * 1024):
+    def __init__(self, sources, *, max_bytes=32 * 1024 * 1024,
+                 registry=None, expected_context=None):
         from collections.abc import Mapping
 
         if not isinstance(sources, Mapping):
             raise TypeError("Sources must map identifiers to authorized log paths")
         if type(max_bytes) is not int or max_bytes <= 0:
             raise ValueError("max_bytes must be a positive integer")
+        if (registry is None) != (expected_context is None):
+            raise ValueError("Registry and verifier context must be configured together")
+        if expected_context is not None and not callable(expected_context):
+            raise TypeError("Expected context must be a verifier-controlled callable")
+        self._registry = registry
+        self._expected_context = expected_context
         self._sources = dict(sources)
         if any(not isinstance(key, str) or not key.strip()
                for key in self._sources):
@@ -416,12 +423,31 @@ class TransferLogCollector:
                         "record_index": event["record_index"],
                         "reason": str(exc),
                     })
+            authentication_results = []
+            for event in normalized:
+                if self._registry is None:
+                    outcome = {"status": "UNKNOWN", "reason": "authentication_not_configured"}
+                else:
+                    try:
+                        expected = self._expected_context(
+                            deepcopy(event["context"]), event["stage"])
+                        outcome = self._registry.authenticate_collected_event(
+                            event, observed_location=self._sources[source_id],
+                            expected=expected)
+                    except (ValueError, TypeError, KeyError, OSError):
+                        outcome = {"status": "UNKNOWN", "reason": "verifier_context_unavailable"}
+                authentication_results.append({
+                    "record_index": event["record_index"],
+                    "event_id": event["event_id"],
+                    "result": outcome,
+                })
             results[source_id] = {
                 "status": "COLLECTED", "retryable": False,
                 "format": source["format"],
                 "source_generation": generation, "rotation_detected": rotated,
                 "events": extracted["events"],
                 "normalized_events": normalized,
+                "authentication_results": authentication_results,
                 "normalization_errors": normalization_errors,
                 "ignored_indices": [i + len(previous)
                                     for i in extracted["ignored_indices"]],
