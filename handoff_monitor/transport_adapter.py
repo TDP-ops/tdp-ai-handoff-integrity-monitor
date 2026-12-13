@@ -7,6 +7,7 @@ import base64
 from copy import deepcopy
 import errno
 import hashlib
+import sqlite3
 import json
 import math
 import os
@@ -344,7 +345,7 @@ def extract_transfer_events(records):
 class TransferLogCollector:
     """Poll authorized sources and return newly observed candidate records.
 
-    Checkpoints are in memory and source-scoped. They describe collection,
+    Checkpoints are durable with a registry, otherwise in memory. They describe collection,
     not authentication or replay protection. Call poll on each collection
     cycle; no background thread or external service is required.
     """
@@ -392,6 +393,24 @@ class TransferLogCollector:
                     record, sort_keys=True, separators=(",", ":"),
                     ensure_ascii=True).encode("ascii")).hexdigest()
                 for record in records)
+            revision = None
+            if self._registry is not None:
+                try:
+                    cursor = self._registry.load_transfer_checkpoint(
+                        source_id=source_id, location=self._sources[source_id])
+                    if cursor is not None:
+                        self._checkpoints[source_id] = cursor["fingerprints"]
+                        self._file_identities[source_id] = cursor["file_identity"]
+                        self._generations[source_id] = cursor["generation"]
+                        revision = cursor["revision"]
+                    else:
+                        self._checkpoints.pop(source_id, None)
+                        self._file_identities.pop(source_id, None)
+                        self._generations.pop(source_id, None)
+                except (ValueError, TypeError, OSError, sqlite3.DatabaseError):
+                    results[source_id] = {"status": "CHECKPOINT_UNAVAILABLE",
+                                          "retryable": True, "events": []}
+                    continue
             previous = self._checkpoints.get(source_id, ())
             identity = snapshot["file_identity"]
             rotated = (source_id in self._file_identities
@@ -433,7 +452,7 @@ class TransferLogCollector:
                             deepcopy(event["context"]), event["stage"])
                         outcome = self._registry.authenticate_collected_event(
                             event, observed_location=self._sources[source_id],
-                            expected=expected)
+                            expected=expected, retain_pending=True)
                     except (ValueError, TypeError, KeyError, OSError):
                         outcome = {"status": "UNKNOWN", "reason": "verifier_context_unavailable"}
                 authentication_results.append({
@@ -454,6 +473,25 @@ class TransferLogCollector:
                 "invalid_indices": [i + len(previous)
                                     for i in extracted["invalid_indices"]],
             }
+            if self._registry is not None:
+                # Never advance beyond evidence whose authentication is unresolved.
+                # Already retained reports are safe to reprocess idempotently.
+                unresolved = any(item["result"]["status"] == "UNKNOWN"
+                                 and item["result"].get("reason") != "late_transfer_evidence"
+                                 for item in authentication_results)
+                if unresolved:
+                    results[source_id].update(status="AUTHENTICATION_PENDING", retryable=True)
+                    continue
+                try:
+                    saved = self._registry.save_transfer_checkpoint(
+                        source_id=source_id, location=self._sources[source_id],
+                        generation=generation, file_identity=identity,
+                        fingerprints=fingerprints, expected_revision=revision)
+                except (ValueError, TypeError, OSError, sqlite3.DatabaseError):
+                    saved = False
+                if not saved:
+                    results[source_id].update(status="CHECKPOINT_NOT_COMMITTED", retryable=True)
+                    continue
             self._checkpoints[source_id] = fingerprints
             self._file_identities[source_id] = identity
             self._generations[source_id] = generation
