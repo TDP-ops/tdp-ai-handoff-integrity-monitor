@@ -31,6 +31,15 @@ CREATE TABLE IF NOT EXISTS trusted_sender_keys (
  revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
  PRIMARY KEY (sender_id, key_id)
 );
+CREATE TABLE IF NOT EXISTS trusted_transfer_sources (
+ source_id TEXT NOT NULL,
+ stage TEXT NOT NULL CHECK(stage IN ('sender_dispatch','receiver_arrival')),
+ participant_id TEXT NOT NULL,
+ key_id TEXT NOT NULL,
+ location TEXT NOT NULL,
+ revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
+ PRIMARY KEY (source_id, stage, participant_id, key_id)
+);
 CREATE TABLE IF NOT EXISTS accepted_transfer_events (
  event_id TEXT PRIMARY KEY,
  stage TEXT NOT NULL,
@@ -411,3 +420,48 @@ class ReceiverTrustRegistry:
                         "stage": stage}
         except (sqlite3.DatabaseError, OSError, RuntimeError, ValueError, TypeError):
             return {"status": "UNKNOWN", "reason": "registry_or_crypto_unavailable"}
+
+
+    def enroll_transfer_source(self, *, source_id, location, stage,
+                               participant_id, key_id):
+        """Privileged verifier policy: bind a local source to an enrolled key.
+
+        Enrollment authorizes a location and signer, not the contents of a log.
+        Never derive this policy from a collected record.
+        """
+        from .receiver_evidence import IDENTIFIER
+        for value in (source_id, participant_id, key_id):
+            if not isinstance(value, str) or not IDENTIFIER.fullmatch(value):
+                raise ValueError("Invalid source or participant identity")
+        tables = {
+            "sender_dispatch": ("trusted_sender_keys", "sender_id"),
+            "receiver_arrival": ("trusted_keys", "receiver_id"),
+        }
+        if not isinstance(stage, str) or stage not in tables:
+            raise ValueError("Unsupported source stage")
+        path = Path(location)
+        if not path.is_absolute() or ".." in path.parts:
+            raise ValueError("Source location must be an absolute policy path")
+        location = str(path)
+        table, role = tables[stage]
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                key = conn.execute(
+                    f"SELECT revoked FROM {table} WHERE {role}=? AND key_id=?",
+                    (participant_id, key_id)).fetchone()
+                if key is None or key[0]:
+                    raise ValueError("Source signer key is unknown or revoked")
+                existing = conn.execute(
+                    "SELECT DISTINCT location FROM trusted_transfer_sources WHERE source_id=?",
+                    (source_id,)).fetchall()
+                if any(row[0] != location for row in existing):
+                    raise ValueError("Source identity already bound to another location")
+                conn.execute(
+                    "INSERT INTO trusted_transfer_sources "
+                    "(source_id,stage,participant_id,key_id,location) VALUES(?,?,?,?,?)",
+                    (source_id, stage, participant_id, key_id, location))
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
