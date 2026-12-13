@@ -50,6 +50,14 @@ CREATE TABLE IF NOT EXISTS accepted_transfer_events (
  attempt_number INTEGER NOT NULL,
  UNIQUE(stage, participant_id, run_id, handoff_id, artifact_id, attempt_number)
 );
+CREATE TABLE IF NOT EXISTS transfer_collection_checkpoints (
+ source_id TEXT PRIMARY KEY,
+ location TEXT NOT NULL,
+ generation INTEGER NOT NULL,
+ file_identity_json TEXT NOT NULL,
+ fingerprints_json TEXT NOT NULL,
+ revision INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS closed_pending_transfers (
  run_id TEXT NOT NULL,
  handoff_id TEXT NOT NULL,
@@ -780,6 +788,83 @@ class ReceiverTrustRegistry:
                     "AND artifact_id=? AND attempt_number=?", identity)
                 conn.commit()
                 return {"status": "UNKNOWN", "reason": "transfer_evidence_expired"}
+            except BaseException:
+                conn.rollback()
+                raise
+
+
+    def load_transfer_checkpoint(self, *, source_id, location):
+        """Read a durable collection cursor bound to the configured source."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT location,generation,file_identity_json,fingerprints_json,revision "
+                "FROM transfer_collection_checkpoints WHERE source_id=?",
+                (source_id,)).fetchone()
+        if row is None:
+            return None
+        if row[0] != str(Path(location)):
+            raise ValueError("Checkpoint source location mismatch")
+        return {"generation": row[1], "file_identity": tuple(json.loads(row[2])),
+                "fingerprints": tuple(json.loads(row[3])), "revision": row[4]}
+
+    def save_transfer_checkpoint(self, *, source_id, location, generation,
+                                 file_identity, fingerprints, expected_revision):
+        """Compare-and-swap a cursor after durable evidence processing.
+
+        A stale concurrent collector cannot overwrite a newer checkpoint.
+        """
+        from .receiver_evidence import IDENTIFIER, DIGEST
+        if not isinstance(source_id, str) or not IDENTIFIER.fullmatch(source_id):
+            raise ValueError("Invalid checkpoint source")
+        path = Path(location)
+        if not path.is_absolute() or ".." in path.parts:
+            raise ValueError("Invalid checkpoint location")
+        if type(generation) is not int or generation < 0:
+            raise ValueError("Invalid checkpoint generation")
+        if (not isinstance(file_identity, (tuple, list)) or len(file_identity) != 2
+                or any(type(value) is not int or value < 0 for value in file_identity)):
+            raise ValueError("Invalid checkpoint file identity")
+        if (not isinstance(fingerprints, (tuple, list))
+                or any(not isinstance(value, str) or not DIGEST.fullmatch(value)
+                       for value in fingerprints)):
+            raise ValueError("Invalid checkpoint fingerprints")
+        if expected_revision is not None and (type(expected_revision) is not int
+                                              or expected_revision < 1):
+            raise ValueError("Invalid checkpoint revision")
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT location,generation,file_identity_json,fingerprints_json,revision "
+                    "FROM transfer_collection_checkpoints WHERE source_id=?",
+                    (source_id,)).fetchone()
+                if row is None:
+                    if expected_revision is not None or generation != 0:
+                        conn.rollback()
+                        return False
+                    conn.execute(
+                        "INSERT INTO transfer_collection_checkpoints VALUES(?,?,?,?,?,?)",
+                        (source_id, str(path), generation, json.dumps(file_identity),
+                         json.dumps(fingerprints), 1))
+                else:
+                    if row[0] != str(path) or row[4] != expected_revision:
+                        conn.rollback()
+                        return False
+                    old_identity = tuple(json.loads(row[2]))
+                    old_fingerprints = tuple(json.loads(row[3]))
+                    same_file = tuple(file_identity) == old_identity
+                    if (same_file and (generation != row[1] or
+                            tuple(fingerprints[:len(old_fingerprints)]) != old_fingerprints)
+                            or not same_file and generation != row[1] + 1):
+                        conn.rollback()
+                        return False
+                    conn.execute(
+                        "UPDATE transfer_collection_checkpoints SET generation=?,"
+                        "file_identity_json=?,fingerprints_json=?,revision=? WHERE source_id=?",
+                        (generation, json.dumps(file_identity), json.dumps(fingerprints),
+                         row[4] + 1, source_id))
+                conn.commit()
+                return True
             except BaseException:
                 conn.rollback()
                 raise
