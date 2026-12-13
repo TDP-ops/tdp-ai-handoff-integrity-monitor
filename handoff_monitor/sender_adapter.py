@@ -143,3 +143,43 @@ def read_collected_dispatch(*, registry, expected):
     if not callable(getter):
         return {"status": "UNKNOWN", "reason": "dispatch_registry_unavailable"}
     return getter(expected=expected)
+
+
+def verify_collected_dispatch(*, plan, sent, artifact_id, sender_id, registry):
+    """Bind passive dispatch evidence to the verifier's expected artifact."""
+    from .receiver_evidence import DIGEST, MAX_BYTES
+
+    validators = _validators()
+    if (not validators["run_plan"].is_valid(plan)
+            or not validators["event"].is_valid(sent)
+            or sent["manifest_role"] != "sent"
+            or sent["run_id"] != plan["run_id"]):
+        return {"status": "ALERT", "reason": "invalid_sender_manifest"}
+    contracts = [c for c in plan["contracts"] if (
+        c["contract_id"], c["version"], c["from_step"], c["to_step"]) == (
+        sent["contract_id"], sent["contract_version"], sent["from_step"], sent["to_step"])]
+    attempt = sent.get("attempt_number", 1)
+    if len(contracts) != 1 or attempt > contracts[0].get("max_attempts", 1):
+        return {"status": "ALERT", "reason": "sender_contract_mismatch"}
+    artifacts = [a for a in sent["artifacts"] if a["artifact_id"] == artifact_id]
+    if len(artifacts) != 1:
+        return {"status": "ALERT", "reason": "sender_artifact_missing_or_duplicated"}
+    if not isinstance(sender_id, str) or not IDENTIFIER.fullmatch(sender_id):
+        return {"status": "UNKNOWN", "reason": "expected_sender_identity_unavailable"}
+    artifact = artifacts[0]
+    sha, size = artifact.get("content_sha256"), artifact.get("size_bytes")
+    if sha is None or size is None:
+        return {"status": "UNKNOWN", "reason": "expected_sender_measurement_missing"}
+    if (not isinstance(sha, str) or not DIGEST.fullmatch(sha)
+            or type(size) is not int or size < 0):
+        return {"status": "ALERT", "reason": "invalid_expected_sender_measurement"}
+    if size > MAX_BYTES:
+        return {"status": "UNKNOWN", "reason": "sender_measurement_size_unsupported"}
+    expected = {k: sent[k] for k in (
+        "run_id", "handoff_id", "contract_id", "contract_version", "from_step", "to_step")}
+    expected.update(sent_event_id=sent["event_id"], artifact_id=artifact_id,
+                    artifact_version_id=artifact["artifact_version_id"],
+                    attempt_number=attempt,
+                    retry_of_handoff_id=sent.get("retry_of_handoff_id"),
+                    sender_id=sender_id, content_sha256=sha, size_bytes=size)
+    return read_collected_dispatch(registry=registry, expected=expected)
