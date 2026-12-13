@@ -164,7 +164,7 @@ def read_collected_arrival(*, registry, expected):
     return getter(expected=expected)
 
 
-def verify_collected_arrival(*, plan, sent, artifact_id, receiver_id, registry):
+def _check_collected_arrival(*, plan, sent, artifact_id, receiver_id, registry):
     """Bind authenticated arrival evidence to the expected transfer and bytes."""
     from .validation import _validators
     from .receiver_evidence import DIGEST
@@ -213,3 +213,42 @@ def verify_collected_arrival(*, plan, sent, artifact_id, receiver_id, registry):
         return {**check, "status": "ALERT", "reason": "arrival_bytes_mismatch",
                 "authentication_status": "VERIFIED_SIGNATURE"}
     return {**check, "measurement_status": "MATCHES_EXPECTED"}
+
+
+def classify_collected_arrival(check):
+    """Classify scoped arrival evidence without asserting global delivery."""
+    if not isinstance(check, dict):
+        return {"status": "UNKNOWN", "reason": "arrival_verification_unavailable"}
+    status = check.get("status")
+    if status == "ALERT":
+        return {**check, "arrival_status": (
+            "ARRIVAL_BYTES_MISMATCH" if check.get("reason") == "arrival_bytes_mismatch"
+            else "INVALID_EVIDENCE")}
+    if status == "UNKNOWN":
+        return {**check, "arrival_status": "UNCONFIRMED"}
+    if status != "VERIFIED_SIGNATURE":
+        return {"status": "UNKNOWN", "reason": "unexpected_arrival_verification_status",
+                "arrival_status": "UNCONFIRMED"}
+    code = check.get("code")
+    outcomes = {
+        "ARRIVAL_OBSERVED": "VERIFIED",
+        "ARRIVAL_REJECTED": "ALERT",
+        "ARRIVAL_SIZE_UNSUPPORTED": "UNKNOWN",
+        "ARRIVAL_OUTCOME_UNKNOWN": "UNKNOWN",
+    }
+    if not isinstance(code, str) or code not in outcomes:
+        return {"status": "ALERT", "reason": "invalid_authenticated_arrival_outcome",
+                "arrival_status": "INVALID_EVIDENCE"}
+    if code == "ARRIVAL_OBSERVED" and check.get("measurement_status") != "MATCHES_EXPECTED":
+        return {**check, "status": "UNKNOWN", "authentication_status": status,
+                "reason": "arrival_measurement_not_confirmed", "arrival_status": "UNCONFIRMED"}
+    return {**check, "status": outcomes[code], "authentication_status": status,
+            "arrival_status": code, "reason": code,
+            "scope": "authenticated_receiver_arrival_only"}
+
+
+def verify_collected_arrival(*, plan, sent, artifact_id, receiver_id, registry):
+    """Verify and classify passive arrival evidence against expected bytes."""
+    return classify_collected_arrival(_check_collected_arrival(
+        plan=plan, sent=sent, artifact_id=artifact_id,
+        receiver_id=receiver_id, registry=registry))
