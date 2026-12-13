@@ -466,8 +466,10 @@ class ReceiverTrustRegistry:
                 if key is None or key[0]:
                     raise ValueError("Source signer key is unknown or revoked")
                 existing = conn.execute(
-                    "SELECT DISTINCT location FROM trusted_transfer_sources WHERE source_id=?",
+                    "SELECT DISTINCT location,revoked FROM trusted_transfer_sources WHERE source_id=?",
                     (source_id,)).fetchall()
+                if any(row[1] for row in existing):
+                    raise ValueError("Revoked source identity cannot be re-enrolled")
                 if any(row[0] != location for row in existing):
                     raise ValueError("Source identity already bound to another location")
                 conn.execute(
@@ -552,17 +554,36 @@ class ReceiverTrustRegistry:
             })
             if rebuilt != candidate:
                 return {"status": "ALERT", "reason": "normalized_event_mismatch"}
-            if "body" not in original or "signature" not in original:
-                return {"status": "UNKNOWN", "reason": "unsigned_collected_event"}
             source = self.verify_transfer_source(
                 source_id=rebuilt["source_id"], observed_location=observed_location,
                 stage=stage, participant_id=rebuilt["participant_id"],
                 key_id=rebuilt["key_id"])
             if source["status"] != "AUTHORIZED_SOURCE":
                 return source
+            if "body" not in original or "signature" not in original:
+                return {"status": "UNKNOWN", "reason": "unsigned_collected_event"}
             return self.verify_transfer_event(
                 original, stage=stage, expected=expected,
                 source_policy=(rebuilt["source_id"], str(Path(observed_location))),
                 record_event=False)
         except (KeyError, TypeError, ValueError):
             return {"status": "ALERT", "reason": "malformed_collected_event"}
+
+
+    def revoke_transfer_source(self, *, source_id):
+        """Privileged, persistent revocation of every binding for a source."""
+        from .receiver_evidence import IDENTIFIER
+        if not isinstance(source_id, str) or not IDENTIFIER.fullmatch(source_id):
+            raise ValueError("Invalid source identity")
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = conn.execute(
+                    "UPDATE trusted_transfer_sources SET revoked=1 WHERE source_id=?",
+                    (source_id,))
+                if cursor.rowcount == 0:
+                    raise ValueError("Unknown source identity")
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
