@@ -663,3 +663,59 @@ class ReceiverTrustRegistry:
             except BaseException:
                 conn.rollback()
                 raise
+
+
+    def match_pending_transfer(self, *, context, expected_sender_id,
+                               expected_receiver_id):
+        """Retrieve a context-bound dispatch/arrival pair in either arrival order.
+
+        Recheck source authorization and signatures before returning evidence.
+        Do not consume or finalize the pair here; custody owns the verdict.
+        """
+        from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+        from .receiver_evidence import IDENTIFIER
+        if not isinstance(context, dict) or set(context) != set(TRANSFER_EVENT_CONTEXT_FIELDS):
+            return {"status": "UNKNOWN", "reason": "expected_context_unavailable"}
+        for identity in (expected_sender_id, expected_receiver_id):
+            if not isinstance(identity, str) or not IDENTIFIER.fullmatch(identity):
+                return {"status": "UNKNOWN", "reason": "expected_participant_unavailable"}
+        try:
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT stage,participant_id,report_json,source_id,source_location "
+                    "FROM pending_transfer_evidence WHERE run_id=? AND handoff_id=? "
+                    "AND artifact_id=? AND attempt_number=?",
+                    (context["run_id"], context["handoff_id"], context["artifact_id"],
+                     context["attempt_number"])).fetchall()
+            evidence = {}
+            checks = {}
+            roles = {"sender_dispatch": ("dispatch", "sender_id", expected_sender_id),
+                     "receiver_arrival": ("arrival", "receiver_id", expected_receiver_id)}
+            for stage, participant, raw, source_id, location in rows:
+                if stage not in roles:
+                    return {"status": "ALERT", "reason": "unexpected_pending_stage"}
+                name, role, expected_id = roles[stage]
+                if participant != expected_id or name in evidence:
+                    return {"status": "ALERT", "reason": "pending_participant_conflict"}
+                report = json.loads(raw)
+                body = report["body"]
+                expected = dict(context, **{role: expected_id})
+                if stage == "sender_dispatch":
+                    # Sender measurement must be bound by custody to the
+                    # independently supplied sender manifest before finalization.
+                    expected.update(content_sha256=body["content_sha256"],
+                                    size_bytes=body["size_bytes"])
+                check = self.verify_transfer_event(
+                    report, stage=stage, expected=expected,
+                    source_policy=(source_id, location), record_event=False)
+                checks[name] = check
+                if check["status"] != "VERIFIED_SIGNATURE":
+                    return {"status": check["status"], "reason": "pending_evidence_not_verified",
+                            "checks": checks}
+                evidence[name] = report
+            missing = [name for name in ("dispatch", "arrival") if name not in evidence]
+            return {"status": "UNKNOWN" if missing else "PAIR_AVAILABLE",
+                    "reason": "pending_evidence_incomplete" if missing else "pending_pair_available",
+                    "missing": missing, "evidence": evidence, "checks": checks}
+        except (sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError):
+            return {"status": "UNKNOWN", "reason": "pending_registry_unavailable"}
