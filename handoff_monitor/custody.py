@@ -350,3 +350,22 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
     if results and all(r["status"] == "VERIFIED" for r in results.values()):
         return result("VERIFIED", "MATCHING_TRANSFER_OBSERVATIONS", results)
     return result("UNKNOWN", "TRANSFER_UNCONFIRMED", results)
+
+
+def read_collected_transfer_checks(plan, sent, *, registry, artifact_id,
+                                   expected_sender_id, expected_receiver_id):
+    """Retrieve both passive checks for the same expected artifact.
+
+    Preserve each scoped result and original signed report. Do not consume
+    pending evidence, synthesize an observation, or issue a custody verdict.
+    """
+    from .sender_adapter import verify_collected_dispatch
+    from .receiver_adapter import verify_collected_arrival
+
+    dispatch = verify_collected_dispatch(
+        plan=plan, sent=sent, artifact_id=artifact_id,
+        sender_id=expected_sender_id, registry=registry)
+    arrival = verify_collected_arrival(
+        plan=plan, sent=sent, artifact_id=artifact_id,
+        receiver_id=expected_receiver_id, registry=registry)
+    return {"dispatch": dispatch, "arrival": arrival}
