@@ -182,4 +182,36 @@ def verify_collected_dispatch(*, plan, sent, artifact_id, sender_id, registry):
                     attempt_number=attempt,
                     retry_of_handoff_id=sent.get("retry_of_handoff_id"),
                     sender_id=sender_id, content_sha256=sha, size_bytes=size)
-    return read_collected_dispatch(registry=registry, expected=expected)
+    return classify_collected_dispatch(
+        read_collected_dispatch(registry=registry, expected=expected))
+
+
+def classify_collected_dispatch(check):
+    """Translate authenticated dispatch outcomes into scoped sender results.
+
+    A transport acceptance is not proof of arrival or independent custody.
+    Preserve the original verification result and signed evidence.
+    """
+    if not isinstance(check, dict):
+        return {"status": "UNKNOWN", "reason": "dispatch_verification_unavailable"}
+    status = check.get("status")
+    if status == "ALERT":
+        return {**check, "dispatch_status": "INVALID_EVIDENCE"}
+    if status == "UNKNOWN":
+        return {**check, "dispatch_status": "UNCONFIRMED"}
+    if status != "VERIFIED_SIGNATURE":
+        return {"status": "UNKNOWN", "reason": "unexpected_dispatch_verification_status",
+                "dispatch_status": "UNCONFIRMED"}
+    code = check.get("code")
+    outcomes = {
+        "TRANSPORT_ACCEPTED": ("VERIFIED", "TRANSPORT_ACCEPTED"),
+        "TRANSPORT_REJECTED": ("ALERT", "TRANSPORT_REJECTED"),
+        "DISPATCH_OUTCOME_UNKNOWN": ("UNKNOWN", "DISPATCH_OUTCOME_UNKNOWN"),
+    }
+    if code not in outcomes:
+        return {"status": "ALERT", "reason": "invalid_authenticated_dispatch_outcome",
+                "dispatch_status": "INVALID_EVIDENCE"}
+    verdict, dispatch_status = outcomes[code]
+    return {**check, "status": verdict, "authentication_status": status,
+            "dispatch_status": dispatch_status, "reason": code,
+            "scope": "authenticated_sender_dispatch_only"}
