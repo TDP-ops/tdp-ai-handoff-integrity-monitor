@@ -50,6 +50,14 @@ CREATE TABLE IF NOT EXISTS accepted_transfer_events (
  attempt_number INTEGER NOT NULL,
  UNIQUE(stage, participant_id, run_id, handoff_id, artifact_id, attempt_number)
 );
+CREATE TABLE IF NOT EXISTS closed_pending_transfers (
+ run_id TEXT NOT NULL,
+ handoff_id TEXT NOT NULL,
+ artifact_id TEXT NOT NULL,
+ attempt_number INTEGER NOT NULL,
+ reason TEXT NOT NULL,
+ PRIMARY KEY (run_id,handoff_id,artifact_id,attempt_number)
+);
 CREATE TABLE IF NOT EXISTS pending_transfer_evidence (
  event_id TEXT PRIMARY KEY,
  stage TEXT NOT NULL,
@@ -441,6 +449,14 @@ class ReceiverTrustRegistry:
                     fingerprint = hashlib.sha256(payload + signature).hexdigest()
                     identity = (body[event_id], stage, body[role], body["run_id"],
                                 body["handoff_id"], body["artifact_id"], body["attempt_number"])
+                    closed = conn.execute(
+                        "SELECT reason FROM closed_pending_transfers WHERE run_id=? "
+                        "AND handoff_id=? AND artifact_id=? AND attempt_number=?",
+                        identity[3:]).fetchone()
+                    if closed is not None:
+                        conn.rollback()
+                        return {"status": "UNKNOWN", "reason": "late_transfer_evidence",
+                                "closure_reason": closed[0]}
                     existing = conn.execute(
                         "SELECT report_sha256 FROM pending_transfer_evidence WHERE event_id=?",
                         (body[event_id],)).fetchone()
@@ -714,8 +730,56 @@ class ReceiverTrustRegistry:
                             "checks": checks}
                 evidence[name] = report
             missing = [name for name in ("dispatch", "arrival") if name not in evidence]
+            if not missing:
+                dispatch = evidence["dispatch"]["body"]
+                arrival = evidence["arrival"]["body"]
+                if dispatch["code"] == "TRANSPORT_REJECTED" and arrival["code"] == "ARRIVAL_OBSERVED":
+                    return {"status": "ALERT", "reason": "transfer_outcome_conflict",
+                            "evidence": evidence, "checks": checks}
+                if arrival["code"] == "ARRIVAL_OBSERVED" and (
+                        dispatch["content_sha256"], dispatch["size_bytes"]) != (
+                        arrival["content_sha256"], arrival["size_bytes"]):
+                    return {"status": "ALERT", "reason": "transfer_bytes_mismatch",
+                            "evidence": evidence, "checks": checks}
             return {"status": "UNKNOWN" if missing else "PAIR_AVAILABLE",
                     "reason": "pending_evidence_incomplete" if missing else "pending_pair_available",
                     "missing": missing, "evidence": evidence, "checks": checks}
         except (sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError):
             return {"status": "UNKNOWN", "reason": "pending_registry_unavailable"}
+
+
+    def expire_pending_transfer(self, *, run_id, handoff_id, artifact_id,
+                                attempt_number):
+        """Close an incomplete attempt on an explicit verifier deadline.
+
+        No arbitrary timeout is inferred. Keep only a closure marker so late
+        evidence cannot silently reopen an expired attempt.
+        """
+        from .receiver_evidence import IDENTIFIER
+        for value in (run_id, handoff_id, artifact_id):
+            if not isinstance(value, str) or not IDENTIFIER.fullmatch(value):
+                raise ValueError("Invalid transfer identity")
+        if type(attempt_number) is not int or not 1 <= attempt_number <= 5:
+            raise ValueError("Invalid transfer attempt")
+        identity = (run_id, handoff_id, artifact_id, attempt_number)
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute(
+                    "SELECT DISTINCT stage FROM pending_transfer_evidence WHERE "
+                    "run_id=? AND handoff_id=? AND artifact_id=? AND attempt_number=?",
+                    identity).fetchall()
+                if {row[0] for row in rows} >= {"sender_dispatch", "receiver_arrival"}:
+                    conn.rollback()
+                    return {"status": "PAIR_AVAILABLE", "reason": "complete_pair_not_expired"}
+                conn.execute(
+                    "INSERT OR IGNORE INTO closed_pending_transfers VALUES(?,?,?,?,?)",
+                    identity + ("verifier_deadline_elapsed",))
+                conn.execute(
+                    "DELETE FROM pending_transfer_evidence WHERE run_id=? AND handoff_id=? "
+                    "AND artifact_id=? AND attempt_number=?", identity)
+                conn.commit()
+                return {"status": "UNKNOWN", "reason": "transfer_evidence_expired"}
+            except BaseException:
+                conn.rollback()
+                raise
