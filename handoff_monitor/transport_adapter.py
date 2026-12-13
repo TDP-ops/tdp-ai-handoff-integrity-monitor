@@ -403,11 +403,26 @@ class TransferLogCollector:
                 event["record_index"] += len(previous)
                 event["source_id"] = source_id
                 event["source_generation"] = generation
+            normalized = []
+            normalization_errors = []
+            for event in extracted["events"]:
+                try:
+                    normalize = (normalize_dispatch_event
+                                 if event["stage"] == "sender_dispatch"
+                                 else normalize_arrival_event)
+                    normalized.append(normalize(event))
+                except (ValueError, TypeError) as exc:
+                    normalization_errors.append({
+                        "record_index": event["record_index"],
+                        "reason": str(exc),
+                    })
             results[source_id] = {
                 "status": "COLLECTED", "retryable": False,
                 "format": source["format"],
                 "source_generation": generation, "rotation_detected": rotated,
                 "events": extracted["events"],
+                "normalized_events": normalized,
+                "normalization_errors": normalization_errors,
                 "ignored_indices": [i + len(previous)
                                     for i in extracted["ignored_indices"]],
                 "invalid_indices": [i + len(previous)
