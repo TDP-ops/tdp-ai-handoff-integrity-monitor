@@ -1,4 +1,4 @@
-"""Signed sender-local artifact observation, independent of transport."""
+"""Sender-local signing, transport observation and passive dispatch verification."""
 import base64
 import json
 import secrets
@@ -208,7 +208,7 @@ def classify_collected_dispatch(check):
         "TRANSPORT_REJECTED": ("ALERT", "TRANSPORT_REJECTED"),
         "DISPATCH_OUTCOME_UNKNOWN": ("UNKNOWN", "DISPATCH_OUTCOME_UNKNOWN"),
     }
-    if code not in outcomes:
+    if not isinstance(code, str) or code not in outcomes:
         return {"status": "ALERT", "reason": "invalid_authenticated_dispatch_outcome",
                 "dispatch_status": "INVALID_EVIDENCE"}
     verdict, dispatch_status = outcomes[code]
