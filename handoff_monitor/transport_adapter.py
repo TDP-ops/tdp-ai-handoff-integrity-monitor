@@ -3,6 +3,7 @@
 Bind the existing application's transport functions once per participant.
 No transport protocol, private key exchange or automatic retry is introduced.
 """
+import base64
 from copy import deepcopy
 import errno
 import hashlib
@@ -468,6 +469,7 @@ def _normalize_transfer_candidate(candidate, stage):
     missing = transfer_event_candidate_fields(stage) - body.keys()
     if missing:
         raise ValueError("Missing native transfer fields: " + ", ".join(sorted(missing)))
+    _validate_transfer_candidate(candidate, record, body, stage)
     participant_field, event_field, *_ = TRANSFER_EVENT_STAGE_FIELDS[stage]
     return {
         "version": TRANSFER_EVENT_NORMALIZED_VERSION,
@@ -502,3 +504,55 @@ def normalize_arrival_event(candidate):
     for negative or indeterminate outcomes. Never substitute sender bytes.
     """
     return _normalize_transfer_candidate(candidate, "receiver_arrival")
+
+
+def _validate_transfer_candidate(candidate, record, body, stage):
+    """Check native shape and measurements, without authenticating the source."""
+    from .receiver_evidence import IDENTIFIER, DIGEST, MAX_BYTES
+
+    versions = {
+        "sender_dispatch": "tdp-sender-dispatch-v1",
+        "receiver_arrival": "tdp-receiver-arrival-v1",
+    }
+    codes = {
+        "sender_dispatch": ("TRANSPORT_ACCEPTED", "TRANSPORT_REJECTED",
+                            "DISPATCH_OUTCOME_UNKNOWN"),
+        "receiver_arrival": ("ARRIVAL_OBSERVED", "ARRIVAL_REJECTED",
+                             "ARRIVAL_SIZE_UNSUPPORTED", "ARRIVAL_OUTCOME_UNKNOWN"),
+    }
+    fields = transfer_event_candidate_fields(stage)
+    if set(body) != fields or body["version"] != versions[stage]:
+        raise ValueError("Invalid native transfer fields or version")
+    if body["code"] not in codes[stage]:
+        raise ValueError("Invalid transfer outcome")
+    excluded = {"version", "stage", "code", "attempt_number",
+                "retry_of_handoff_id", "content_sha256", "size_bytes"}
+    for field in fields - excluded:
+        if not isinstance(body[field], str) or not IDENTIFIER.fullmatch(body[field]):
+            raise ValueError("Invalid transfer identifier: " + field)
+    retry = body["retry_of_handoff_id"]
+    if retry is not None and (not isinstance(retry, str)
+                              or not IDENTIFIER.fullmatch(retry)):
+        raise ValueError("Invalid retry identifier")
+    attempt = body["attempt_number"]
+    if type(attempt) is not int or not 1 <= attempt <= 5:
+        raise ValueError("Invalid transfer attempt")
+    sha, size = body["content_sha256"], body["size_bytes"]
+    if stage == "receiver_arrival" and body["code"] != "ARRIVAL_OBSERVED":
+        if sha is not None or size is not None:
+            raise ValueError("Unexpected arrival measurement")
+    elif (not isinstance(sha, str) or not DIGEST.fullmatch(sha)
+          or type(size) is not int or not 0 <= size <= MAX_BYTES):
+        raise ValueError("Invalid transfer measurement")
+    if "body" in record:
+        if set(record) != {"body", "signature"} or not isinstance(record["signature"], str):
+            raise ValueError("Invalid signed envelope")
+        if len(base64.b64decode(record["signature"], validate=True)) != 64:
+            raise ValueError("Invalid signature length")
+    for field in ("record_index", "source_generation"):
+        value = candidate.get(field)
+        if type(value) is not int or value < 0:
+            raise ValueError("Invalid collection position: " + field)
+    source = candidate.get("source_id")
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("Missing collection source")
