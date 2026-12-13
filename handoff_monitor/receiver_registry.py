@@ -50,6 +50,20 @@ CREATE TABLE IF NOT EXISTS accepted_transfer_events (
  attempt_number INTEGER NOT NULL,
  UNIQUE(stage, participant_id, run_id, handoff_id, artifact_id, attempt_number)
 );
+CREATE TABLE IF NOT EXISTS pending_transfer_evidence (
+ event_id TEXT PRIMARY KEY,
+ stage TEXT NOT NULL,
+ participant_id TEXT NOT NULL,
+ run_id TEXT NOT NULL,
+ handoff_id TEXT NOT NULL,
+ artifact_id TEXT NOT NULL,
+ attempt_number INTEGER NOT NULL,
+ report_sha256 TEXT NOT NULL CHECK(length(report_sha256)=64),
+ report_json TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ source_location TEXT NOT NULL,
+ UNIQUE(stage, participant_id, run_id, handoff_id, artifact_id, attempt_number)
+);
 CREATE TABLE IF NOT EXISTS accepted_transfer_fingerprints (
  event_id TEXT PRIMARY KEY,
  report_sha256 TEXT NOT NULL CHECK(length(report_sha256)=64)
@@ -323,7 +337,7 @@ class ReceiverTrustRegistry:
             if cursor.rowcount != 1:
                 raise ValueError("Unknown sender key identity")
 
-    def verify_transfer_event(self, report, *, stage, expected, source_policy=None, record_event=True, allow_identical_duplicate=False):
+    def verify_transfer_event(self, report, *, stage, expected, source_policy=None, record_event=True, allow_identical_duplicate=False, retain_pending=False):
         """Authenticate and atomically record a contextual transfer observation."""
         from .receiver_evidence import IDENTIFIER, DIGEST, MAX_BYTES, _crypto
         from .sender_adapter import DOMAIN, DISPATCH_DOMAIN
@@ -420,6 +434,46 @@ class ReceiverTrustRegistry:
                 except (InvalidSignature, ValueError, TypeError):
                     conn.rollback()
                     return {"status": "ALERT", "reason": "invalid_signature"}
+                if retain_pending:
+                    if source_policy is None or record_event:
+                        conn.rollback()
+                        return {"status": "ALERT", "reason": "invalid_pending_policy"}
+                    fingerprint = hashlib.sha256(payload + signature).hexdigest()
+                    identity = (body[event_id], stage, body[role], body["run_id"],
+                                body["handoff_id"], body["artifact_id"], body["attempt_number"])
+                    existing = conn.execute(
+                        "SELECT report_sha256 FROM pending_transfer_evidence WHERE event_id=?",
+                        (body[event_id],)).fetchone()
+                    if existing is not None:
+                        conn.rollback()
+                        if hmac.compare_digest(existing[0], fingerprint):
+                            return {"status": "VERIFIED_SIGNATURE", "code": body.get("code"),
+                                    "stage": stage, "pending": True, "duplicate": True}
+                        return {"status": "ALERT", "reason": "pending_transfer_conflict"}
+                    accepted = conn.execute(
+                        "SELECT e.event_id,f.report_sha256 FROM accepted_transfer_events e "
+                        "LEFT JOIN accepted_transfer_fingerprints f ON f.event_id=e.event_id "
+                        "WHERE e.event_id=? OR (e.stage=? AND e.participant_id=? "
+                        "AND e.run_id=? AND e.handoff_id=? AND e.artifact_id=? AND e.attempt_number=?)",
+                        identity).fetchall()
+                    if accepted:
+                        conn.rollback()
+                        if len(accepted) == 1 and accepted[0] == (body[event_id], fingerprint):
+                            return {"status": "VERIFIED_SIGNATURE", "code": body.get("code"),
+                                    "stage": stage, "pending": False, "duplicate": True}
+                        return {"status": "ALERT", "reason": "transfer_event_replay_or_fork"}
+                    try:
+                        conn.execute(
+                            "INSERT INTO pending_transfer_evidence VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            identity + (fingerprint, json.dumps(report, sort_keys=True,
+                                separators=(",", ":"), ensure_ascii=True, allow_nan=False),
+                                source_policy[0], source_policy[1]))
+                    except sqlite3.IntegrityError:
+                        conn.rollback()
+                        return {"status": "ALERT", "reason": "pending_transfer_conflict"}
+                    conn.commit()
+                    return {"status": "VERIFIED_SIGNATURE", "code": body.get("code"),
+                            "stage": stage, "pending": True}
                 if not record_event:
                     conn.rollback()
                     return {"status": "VERIFIED_SIGNATURE", "code": body.get("code"),
@@ -553,7 +607,8 @@ class ReceiverTrustRegistry:
             return {"status": "UNKNOWN", "reason": "source_registry_unavailable"}
 
 
-    def authenticate_collected_event(self, candidate, *, observed_location, expected):
+    def authenticate_collected_event(self, candidate, *, observed_location, expected,
+                                     retain_pending=False):
         """Authenticate original evidence against source policy and expected context.
 
         Do not consume replay history here: acceptance belongs to the subsequent
@@ -586,7 +641,7 @@ class ReceiverTrustRegistry:
             return self.verify_transfer_event(
                 original, stage=stage, expected=expected,
                 source_policy=(rebuilt["source_id"], str(Path(observed_location))),
-                record_event=False)
+                record_event=False, retain_pending=retain_pending)
         except (KeyError, TypeError, ValueError):
             return {"status": "ALERT", "reason": "malformed_collected_event"}
 
