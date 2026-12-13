@@ -319,7 +319,7 @@ class ReceiverTrustRegistry:
             if cursor.rowcount != 1:
                 raise ValueError("Unknown sender key identity")
 
-    def verify_transfer_event(self, report, *, stage, expected):
+    def verify_transfer_event(self, report, *, stage, expected, source_policy=None, record_event=True):
         """Authenticate and atomically record a contextual transfer observation."""
         from .receiver_evidence import IDENTIFIER, DIGEST, MAX_BYTES, _crypto
         from .sender_adapter import DOMAIN, DISPATCH_DOMAIN
@@ -395,6 +395,15 @@ class ReceiverTrustRegistry:
             InvalidSignature, _, PublicKey = _crypto()
             with self._connection() as conn:
                 conn.execute("BEGIN IMMEDIATE")
+                if source_policy is not None:
+                    source_id, location = source_policy
+                    authorized = conn.execute(
+                        "SELECT location,revoked FROM trusted_transfer_sources "
+                        "WHERE source_id=? AND stage=? AND participant_id=? AND key_id=?",
+                        (source_id, stage, body[role], body["key_id"])).fetchone()
+                    if authorized is None or authorized[0] != location or authorized[1]:
+                        conn.rollback()
+                        return {"status": "ALERT", "reason": "source_policy_mismatch"}
                 key = conn.execute(
                     f"SELECT public_key,revoked FROM {table} WHERE {role}=? AND key_id=?",
                     (body[role], body["key_id"])).fetchone()
@@ -407,6 +416,10 @@ class ReceiverTrustRegistry:
                 except (InvalidSignature, ValueError, TypeError):
                     conn.rollback()
                     return {"status": "ALERT", "reason": "invalid_signature"}
+                if not record_event:
+                    conn.rollback()
+                    return {"status": "VERIFIED_SIGNATURE", "code": body.get("code"),
+                            "stage": stage}
                 try:
                     conn.execute(
                         "INSERT INTO accepted_transfer_events VALUES(?,?,?,?,?,?,?)",
@@ -515,3 +528,41 @@ class ReceiverTrustRegistry:
                 return {"status": "AUTHORIZED_SOURCE", "reason": "source_policy_match"}
         except (sqlite3.DatabaseError, OSError, TypeError, ValueError):
             return {"status": "UNKNOWN", "reason": "source_registry_unavailable"}
+
+
+    def authenticate_collected_event(self, candidate, *, observed_location, expected):
+        """Authenticate original evidence against source policy and expected context.
+
+        Do not consume replay history here: acceptance belongs to the subsequent
+        correlation/recording step. Expected context is verifier-supplied.
+        """
+        from .transport_adapter import normalize_dispatch_event, normalize_arrival_event
+        if not isinstance(candidate, dict):
+            return {"status": "ALERT", "reason": "malformed_collected_event"}
+        try:
+            stage = candidate["stage"]
+            normalize = {"sender_dispatch": normalize_dispatch_event,
+                         "receiver_arrival": normalize_arrival_event}[stage]
+            original = candidate["original_record"]
+            rebuilt = normalize({
+                "stage": stage, "code": candidate["code"],
+                "source_id": candidate["source_id"],
+                "source_generation": candidate["source_generation"],
+                "record_index": candidate["record_index"], "record": original,
+            })
+            if rebuilt != candidate:
+                return {"status": "ALERT", "reason": "normalized_event_mismatch"}
+            if "body" not in original or "signature" not in original:
+                return {"status": "UNKNOWN", "reason": "unsigned_collected_event"}
+            source = self.verify_transfer_source(
+                source_id=rebuilt["source_id"], observed_location=observed_location,
+                stage=stage, participant_id=rebuilt["participant_id"],
+                key_id=rebuilt["key_id"])
+            if source["status"] != "AUTHORIZED_SOURCE":
+                return source
+            return self.verify_transfer_event(
+                original, stage=stage, expected=expected,
+                source_policy=(rebuilt["source_id"], str(Path(observed_location))),
+                record_event=False)
+        except (KeyError, TypeError, ValueError):
+            return {"status": "ALERT", "reason": "malformed_collected_event"}
