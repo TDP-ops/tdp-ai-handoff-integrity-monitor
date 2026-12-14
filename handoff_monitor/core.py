@@ -275,7 +275,7 @@ def compare_handoff(plan, sent, received, *, sender_files=None, receiver_files=N
     return {"handoff_id": sent.get("handoff_id"), "verdict": verdict, "findings": issues}
 
 
-def merge_transfer_result(local, transfer):
+def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
     """Add scoped authenticated observations without weakening local findings."""
     merged = dict(local, transfer_result=transfer)
     merged["findings"] = list(local.get("findings", []))
@@ -299,4 +299,66 @@ def merge_transfer_result(local, transfer):
         item["stage_reasons"] = dict(outcome.get("stage_reasons", {}))
         item["unconfirmed_stages"] = list(outcome.get("unconfirmed_stages", []))
         merged["findings"].append(item)
+    if received is not None:
+        inventory = {a["artifact_id"]: a for a in received.get("artifacts", [])}
+        resolved = set()
+        for aid, outcome in transfer.get("artifacts", {}).items():
+            if (outcome.get("scope") != "collected_dispatch_and_arrival"
+                    or outcome.get("status") != "VERIFIED"):
+                continue
+            body = outcome["checks"]["arrival"]["arrival"]["body"]
+            artifact = inventory.get(aid)
+            if artifact is None:
+                continue
+            mismatch = False
+            for field, code in (("content_sha256", "DECLARED_HASH_MISMATCH"),
+                                ("size_bytes", "DECLARED_SIZE_MISMATCH")):
+                if artifact.get(field) is not None and artifact[field] != body[field]:
+                    merged["findings"].append(finding(
+                        code, "ALERT", aid,
+                        "Receiver declaration differs from authenticated arrival"))
+                    mismatch = True
+            if mismatch:
+                merged["verdict"] = "ALERT"
+                continue
+            if not all(artifact.get(field) == body[field]
+                       for field in ("content_sha256", "size_bytes")):
+                continue
+            if not any(f.get("artifact_id") == aid
+                       and f.get("code") == "RECEIVER_PATH_MISSING"
+                       for f in merged["findings"]):
+                continue
+            # The missing-path branch also skipped the local sender read.
+            if aid not in (sender_files or {}):
+                continue
+            try:
+                sha, size = observe_file(sender_files[aid])
+            except (OSError, ValueError) as error:
+                merged["findings"].append(finding(
+                    "SENDER_ACCESS_ERROR", "UNKNOWN", aid, type(error).__name__))
+                continue
+            if (sha, size) != (body["content_sha256"], body["size_bytes"]):
+                merged["findings"].append(finding(
+                    "HASH_MISMATCH", "ALERT", aid,
+                    "Local sender bytes differ from authenticated arrival"))
+                merged["verdict"] = "ALERT"
+                continue
+            resolved.add(aid)
+        if resolved:
+            merged["findings"] = [
+                f for f in merged["findings"]
+                if not (f.get("code") == "RECEIVER_PATH_MISSING"
+                        and f.get("artifact_id") in resolved)]
+            for aid in sorted(resolved):
+                item = finding("RECEIVER_PATH_RESOLVED_BY_SIGNED_ARRIVAL", "PASS",
+                               aid, "Local sender bytes match authenticated arrival")
+                item["evidence_status"] = "observed"
+                merged["findings"].append(item)
+            if (merged["verdict"] == "UNKNOWN" and transfer["status"] == "VERIFIED"
+                    and not any(f.get("verdict") in ("UNKNOWN", "ALERT")
+                                for f in merged["findings"])
+                    and not any(merged.get(k) == "UNKNOWN" for k in (
+                        "format_status", "pdf_status", "docx_ordered_status",
+                        "formula_status", "formula_header_status"))):
+                merged["verdict"] = "PASS"
     return merged

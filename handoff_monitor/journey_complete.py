@@ -103,7 +103,9 @@ def compare_journey_complete_validated(
                     expected_receiver_id=receiver_ids_by_handoff.get(hid),
                     collected=collected_transfer)
                 transfers[hid] = transfer
-                enhanced[index] = merge_transfer_result(enhanced[index], transfer)
+                enhanced[index] = merge_transfer_result(
+                    enhanced[index], transfer, received=hop['received'],
+                    sender_files=evidence.get(hid, {}).get('sender_files'))
             statuses = [t["status"] for t in transfers.values()]
             result["transfer_edge_results"] = transfers
             result["transfer_journey_status"] = (

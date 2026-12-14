@@ -42,7 +42,8 @@ def compare_handoff_complete_validated(plan, sent, received, *,
         plan, sent, registry=transfer_registry, evidence_by_artifact=transfer_evidence,
         expected_sender_id=expected_sender_id, expected_receiver_id=expected_receiver_id,
         collected=collected_transfer)
-    return merge_transfer_result(local, transfer)
+    return merge_transfer_result(local, transfer, received=received,
+                                 sender_files=sender_files)
 
 
 def compare_handoff_with_summary_validated(plan, sent, received, *, summary_review, **kwargs):
