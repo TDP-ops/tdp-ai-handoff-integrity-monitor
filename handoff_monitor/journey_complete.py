@@ -57,10 +57,10 @@ def compare_journey_complete_validated(
                       "formula_status", "formula_header_status")
         if r.get(field) is not None
     )
-    if any(r["verdict"] == "ALERT" for r in enhanced):
-        verdict = "ALERT"
-    else:
-        verdict = base["verdict"]
+    edge_verdicts = [r["verdict"] for r in enhanced]
+    verdicts = [base["verdict"], *edge_verdicts]
+    verdict = ("ALERT" if "ALERT" in verdicts else
+               "UNKNOWN" if "UNKNOWN" in verdicts else base["verdict"])
     # Report format status separately from topology. A graph ALERT still
     # dominates the journey verdict, even when every format probe passes.
     format_status = (
