@@ -119,12 +119,119 @@ def create_authenticated_transfer_collector(sources, *, registry, expected_conte
         max_bytes=max_bytes)
 
 
+def verify_collected_transfers(plan, handoffs, *, sources, registry,
+                               sender_ids_by_handoff, receiver_ids_by_handoff,
+                               file_evidence=None, max_bytes=32 * 1024 * 1024):
+    """Collect and verify one declared transfer or a declared journey.
+
+    One invocation performs one collection cycle. Only authorized native
+    logs are supported. Expected identities and measurements come from
+    the verifier's configuration and validated manifests, never the logs.
+    """
+    from .validation import _validators
+    from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+    from .core import finding
+
+    validators = _validators()
+    if (not validators["run_plan"].is_valid(plan)
+            or not isinstance(handoffs, list) or not handoffs
+            or any(not isinstance(hop, dict)
+                   or not validators["event"].is_valid(hop.get("sent"))
+                   or not validators["event"].is_valid(hop.get("received"))
+                   or hop["sent"]["manifest_role"] != "sent"
+                   or hop["sent"]["run_id"] != plan["run_id"]
+                   for hop in handoffs)):
+        return {"verdict": "ALERT", "findings": [
+            finding("INVALID_MANIFEST", "ALERT")], "collection_results": {}}
+    ids = [hop["sent"]["handoff_id"] for hop in handoffs]
+    if (len(set(ids)) != len(ids)
+            or any(not isinstance(mapping, dict) or set(mapping) != set(ids)
+                   or any(not isinstance(value, str) or not value
+                          for value in mapping.values())
+                   for mapping in (sender_ids_by_handoff, receiver_ids_by_handoff))):
+        return {"verdict": "ALERT", "findings": [
+            finding("INVALID_TRANSFER_CONFIGURATION", "ALERT")],
+            "collection_results": {}}
+
+    expected = {}
+    for hop in handoffs:
+        sent = hop["sent"]
+        hid = sent["handoff_id"]
+        for artifact in sent["artifacts"]:
+            aid = artifact["artifact_id"]
+            context = {key: sent[key] for key in (
+                "run_id", "handoff_id", "contract_id", "contract_version",
+                "from_step", "to_step")}
+            context.update(sent_event_id=sent["event_id"], artifact_id=aid,
+                           artifact_version_id=artifact["artifact_version_id"],
+                           attempt_number=sent.get("attempt_number", 1),
+                           retry_of_handoff_id=sent.get("retry_of_handoff_id"))
+            key = tuple(context[field] for field in TRANSFER_EVENT_CONTEXT_FIELDS)
+            if key in expected:
+                return {"verdict": "ALERT", "findings": [
+                    finding("TRANSFER_INVENTORY_MISMATCH", "ALERT")],
+                    "collection_results": {}}
+            expected[key] = {
+                "sender_dispatch": dict(context, sender_id=sender_ids_by_handoff[hid],
+                                        content_sha256=artifact.get("content_sha256"),
+                                        size_bytes=artifact.get("size_bytes")),
+                "receiver_arrival": dict(context, receiver_id=receiver_ids_by_handoff[hid])}
+
+    def expected_context(context, stage):
+        key = tuple(context[field] for field in TRANSFER_EVENT_CONTEXT_FIELDS)
+        return dict(expected[key][stage])
+
+    # Validate the existing local/topology checks before retaining evidence.
+    evidence = file_evidence if file_evidence is not None else {}
+    def compare(collected):
+        if len(handoffs) == 1 and plan.get("journey_mode", "linear") == "linear" and len(plan["steps"]) == 2:
+            hop = handoffs[0]
+            hid = ids[0]
+            if (not isinstance(evidence, dict) or set(evidence) - {hid}
+                    or not isinstance(evidence.get(hid, {}), dict)):
+                return {"verdict": "ALERT", "findings": [
+                    finding("INVALID_TRANSFER_CONFIGURATION", "ALERT")]}
+            supplied = evidence.get(hid, {})
+            return compare_handoff_complete_validated(
+                plan, hop["sent"], hop["received"],
+                sender_files=supplied.get("sender_files"),
+                receiver_files=supplied.get("receiver_files"),
+                transfer_registry=registry, expected_sender_id=sender_ids_by_handoff[hid],
+                expected_receiver_id=receiver_ids_by_handoff[hid],
+                collected_transfer=collected)
+        return compare_journey_complete_validated(
+            plan, handoffs, file_evidence=evidence, transfer_registry=registry,
+            sender_ids_by_handoff=sender_ids_by_handoff,
+            receiver_ids_by_handoff=receiver_ids_by_handoff,
+            collected_transfer=collected)
+
+    baseline = compare(False)
+    if baseline["verdict"] == "ALERT":
+        return dict(baseline, collection_results={})
+    collector = create_authenticated_transfer_collector(
+        sources, registry=registry, expected_context=expected_context,
+        max_bytes=max_bytes)
+    collection = collector.poll()
+    result = compare(True)
+    # Surface authentication failures instead of silently losing them when
+    # a rejected candidate is not retained by the registry.
+    failures = [finding("COLLECTED_EVENT_AUTHENTICATION_FAILED", "ALERT",
+                        explanation="Authentication failed for source " + source_id)
+                for source_id, source in collection.items()
+                for item in source.get("authentication_results", [])
+                if item["result"]["status"] == "ALERT"]
+    if failures:
+        result = dict(result, verdict="ALERT",
+                      findings=list(result.get("findings", [])) + failures)
+    return dict(result, collection_results=collection)
+
+
 from .transport_adapter import ObservedSender, ObservedReceiver
 
 
 __all__ = [
     "ObservedSender", "ObservedReceiver", "inspect_transfer_sources",
-    "create_authenticated_transfer_collector",
+    "create_authenticated_transfer_collector", "verify_collected_transfers",
     "observe_dispatch", "observe_arrival",
     "compare_handoff_validated", "compare_handoff_complete_validated",
     "compare_handoff_with_summary_validated",
