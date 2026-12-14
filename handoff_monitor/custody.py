@@ -383,11 +383,29 @@ def read_collected_transfer_checks(plan, sent, *, registry, artifact_id,
 
 
 def correlate_collected_transfer_checks(checks):
-    """Correlate the two independently authenticated, context-bound reports."""
+    """Correlate independently authenticated, context-bound reports."""
     dispatch, arrival = checks["dispatch"], checks["arrival"]
+
     def result(status, code):
         return {"status": status, "code": code, "checks": checks,
                 "scope": "collected_dispatch_and_arrival"}
+
+    dcode = dispatch.get("dispatch_status")
+    acode = arrival.get("arrival_status")
+    d_authenticated = dispatch.get("authentication_status") == "VERIFIED_SIGNATURE"
+    a_authenticated = arrival.get("authentication_status") == "VERIFIED_SIGNATURE"
+    # An authenticated observed arrival can contradict rejection even when
+    # the received bytes fail the expected measurement comparison.
+    observed = (a_authenticated and arrival.get("code") == "ARRIVAL_OBSERVED")
+    rejected = d_authenticated and dcode == "TRANSPORT_REJECTED"
+    if rejected and observed:
+        return result("ALERT", "TRANSFER_EVIDENCE_CONFLICT")
+    if arrival.get("reason") == "arrival_bytes_mismatch":
+        return result("ALERT", "TRANSFER_BYTES_MISMATCH")
+    if rejected:
+        return result("ALERT", "TRANSPORT_REJECTED")
+    if a_authenticated and acode == "ARRIVAL_REJECTED":
+        return result("ALERT", "ARRIVAL_REJECTED")
     if dispatch["status"] == "ALERT" or arrival["status"] == "ALERT":
         return result("ALERT", "TRANSFER_EVIDENCE_INVALID")
     if dispatch["status"] != "VERIFIED" or arrival["status"] != "VERIFIED":
