@@ -13,7 +13,7 @@ def compare_journey_complete_validated(
         plan, handoffs, *, file_evidence=None,
         outcome_reports_by_handoff=None, receiver_registry=None,
         receiver_ids_by_handoff=None, transfer_evidence_by_handoff=None,
-        transfer_registry=None, sender_ids_by_handoff=None):
+        transfer_registry=None, sender_ids_by_handoff=None, collected_transfer=False):
     """Combine strict journey checks with supported local format checks per hop.
 
     file_evidence maps handoff_id -> {"sender_files": ..., "receiver_files": ...}.
@@ -74,11 +74,17 @@ def compare_journey_complete_validated(
         scope="validated_local_format_and_journey_only",
         custody_status="UNKNOWN" if verdict != "ALERT"
         else "NOT_EVALUATED_DUE_TO_ALERT")
-    if transfer_evidence_by_handoff is not None:
+    if transfer_evidence_by_handoff is not None or collected_transfer:
         from .custody import compare_transfer_evidence
         from .core import merge_transfer_result
-        mappings = (transfer_evidence_by_handoff, sender_ids_by_handoff,
-                    receiver_ids_by_handoff)
+        mappings = (sender_ids_by_handoff, receiver_ids_by_handoff)
+        if not collected_transfer:
+            mappings += (transfer_evidence_by_handoff,)
+        elif transfer_evidence_by_handoff is not None:
+            result["findings"] = result["findings"] + [
+                finding("AMBIGUOUS_TRANSFER_EVIDENCE_MODE", "ALERT")]
+            result["verdict"] = "ALERT"
+            return result
         if any(not isinstance(m, dict) or set(m) - set(observed_ids) for m in mappings):
             result["findings"] = result["findings"] + [
                 finding("INVALID_TRANSFER_CONFIGURATION", "ALERT")]
@@ -91,9 +97,11 @@ def compare_journey_complete_validated(
                 hid = sent["handoff_id"]
                 transfer = compare_transfer_evidence(
                     plan, sent, registry=transfer_registry,
-                    evidence_by_artifact=transfer_evidence_by_handoff.get(hid, {}),
+                    evidence_by_artifact=(None if collected_transfer else
+                                          transfer_evidence_by_handoff.get(hid, {})),
                     expected_sender_id=sender_ids_by_handoff.get(hid),
-                    expected_receiver_id=receiver_ids_by_handoff.get(hid))
+                    expected_receiver_id=receiver_ids_by_handoff.get(hid),
+                    collected=collected_transfer)
                 transfers[hid] = transfer
                 enhanced[index] = merge_transfer_result(enhanced[index], transfer)
             statuses = [t["status"] for t in transfers.values()]
