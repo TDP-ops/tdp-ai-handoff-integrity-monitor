@@ -183,6 +183,12 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
 
     # Validate the existing local/topology checks before retaining evidence.
     evidence = file_evidence if file_evidence is not None else {}
+    if (not isinstance(evidence, dict) or set(evidence) - set(ids)
+            or any(not isinstance(value, dict) for value in evidence.values())):
+        return {"verdict": "ALERT", "findings": [
+            finding("INVALID_TRANSFER_CONFIGURATION", "ALERT")],
+            "collection_results": {}}
+
     def compare(collected):
         if len(handoffs) == 1 and plan.get("journey_mode", "linear") == "linear" and len(plan["steps"]) == 2:
             hop = handoffs[0]
@@ -220,6 +226,11 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
                 for source_id, source in collection.items()
                 for item in source.get("authentication_results", [])
                 if item["result"]["status"] == "ALERT"]
+    failures.extend(
+        finding("MALFORMED_COLLECTED_EVENT", "ALERT",
+                explanation="Invalid transfer candidate in source " + source_id)
+        for source_id, source in collection.items()
+        if source.get("normalization_errors") or source.get("invalid_indices"))
     if failures:
         result = dict(result, verdict="ALERT",
                       findings=list(result.get("findings", [])) + failures)
