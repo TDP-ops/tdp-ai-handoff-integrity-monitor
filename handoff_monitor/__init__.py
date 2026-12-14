@@ -99,11 +99,32 @@ def inspect_transfer_sources(sources):
     return inspect(sources)
 
 
+def create_authenticated_transfer_collector(sources, *, registry, expected_context,
+                                            max_bytes=32 * 1024 * 1024):
+    """Connect authorized native logs to the verifier's existing trust registry.
+
+    Expected context must come from the verifier, not from untrusted log
+    claims. Collection retains authenticated evidence for later comparison.
+    """
+    from .transport_adapter import TransferLogCollector
+    if registry is None or any(
+            not callable(getattr(registry, name, None)) for name in (
+                "authenticate_collected_event", "load_transfer_checkpoint",
+                "save_transfer_checkpoint")):
+        raise TypeError("An authenticated transfer registry is required")
+    if not callable(expected_context):
+        raise TypeError("A verifier-controlled expected context is required")
+    return TransferLogCollector(
+        sources, registry=registry, expected_context=expected_context,
+        max_bytes=max_bytes)
+
+
 from .transport_adapter import ObservedSender, ObservedReceiver
 
 
 __all__ = [
     "ObservedSender", "ObservedReceiver", "inspect_transfer_sources",
+    "create_authenticated_transfer_collector",
     "observe_dispatch", "observe_arrival",
     "compare_handoff_validated", "compare_handoff_complete_validated",
     "compare_handoff_with_summary_validated",
