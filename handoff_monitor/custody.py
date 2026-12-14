@@ -248,7 +248,7 @@ def compare_handoff_with_custody(
 
 
 def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
-                              expected_sender_id, expected_receiver_id):
+                              expected_sender_id, expected_receiver_id, collected=False):
     """Correlate independently pinned sender and receiver observations.
 
     This scoped result does not replace the core integrity or policy verdict.
@@ -273,6 +273,10 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
             or not isinstance(expected_sender_id, str) or not expected_sender_id
             or not isinstance(expected_receiver_id, str) or not expected_receiver_id):
         return result("UNKNOWN", "TRANSFER_VERIFIER_UNAVAILABLE")
+    if collected:
+        if evidence_by_artifact is not None:
+            return result("ALERT", "AMBIGUOUS_TRANSFER_EVIDENCE_MODE")
+        evidence_by_artifact = {}
     if not isinstance(evidence_by_artifact, dict):
         return result("ALERT", "INVALID_TRANSFER_EVIDENCE")
     inventory = {a["artifact_id"]: a for a in sent["artifacts"]}
@@ -281,11 +285,18 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
     required = set(contracts[0]["required_artifact_ids"])
     required.update(a["artifact_id"] for a in sent["artifacts"] if a["required"])
     results = {}
-    for aid in sorted(required | set(evidence_by_artifact)):
+    for aid in sorted(required | (set(inventory) if collected else set(evidence_by_artifact))):
         artifact = inventory.get(aid)
         bundle = evidence_by_artifact.get(aid)
         if artifact is None:
             results[aid] = result("ALERT", "REQUIRED_SENDER_ARTIFACT_MISSING")
+            continue
+        if collected:
+            checks = read_collected_transfer_checks(
+                plan, sent, registry=registry, artifact_id=aid,
+                expected_sender_id=expected_sender_id,
+                expected_receiver_id=expected_receiver_id)
+            results[aid] = correlate_collected_transfer_checks(checks)
             continue
         if bundle is None:
             results[aid] = result("UNKNOWN", "TRANSFER_EVIDENCE_MISSING")
@@ -369,3 +380,23 @@ def read_collected_transfer_checks(plan, sent, *, registry, artifact_id,
         plan=plan, sent=sent, artifact_id=artifact_id,
         receiver_id=expected_receiver_id, registry=registry)
     return {"dispatch": dispatch, "arrival": arrival}
+
+
+def correlate_collected_transfer_checks(checks):
+    """Correlate the two independently authenticated, context-bound reports."""
+    dispatch, arrival = checks["dispatch"], checks["arrival"]
+    def result(status, code):
+        return {"status": status, "code": code, "checks": checks,
+                "scope": "collected_dispatch_and_arrival"}
+    if dispatch["status"] == "ALERT" or arrival["status"] == "ALERT":
+        return result("ALERT", "TRANSFER_EVIDENCE_INVALID")
+    if dispatch["status"] != "VERIFIED" or arrival["status"] != "VERIFIED":
+        return result("UNKNOWN", "TRANSFER_EVIDENCE_INCOMPLETE")
+    a = dispatch["dispatch"]["body"]
+    b = arrival["arrival"]["body"]
+    from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+    if any(a[k] != b[k] for k in TRANSFER_EVENT_CONTEXT_FIELDS):
+        return result("ALERT", "TRANSFER_CONTEXT_MISMATCH")
+    if (a["content_sha256"], a["size_bytes"]) != (b["content_sha256"], b["size_bytes"]):
+        return result("ALERT", "TRANSFER_BYTES_MISMATCH")
+    return result("VERIFIED", "MATCHING_COLLECTED_TRANSFER_OBSERVATIONS")
