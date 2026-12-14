@@ -18,7 +18,7 @@ def compare_handoff_complete_validated(plan, sent, received, *,
                                        sender_files=None, receiver_files=None,
                                        formula_change_policies=None, transfer_evidence=None,
                                        transfer_registry=None, expected_sender_id=None,
-                                       expected_receiver_id=None, **kwargs):
+                                       expected_receiver_id=None, collected_transfer=False, **kwargs):
     """Recommended schema-first single-hop API with local format evidence.
 
     Performs existing strict validation, then scoped local format, PDF,
@@ -34,13 +34,14 @@ def compare_handoff_complete_validated(plan, sent, received, *,
         plan, sent, received,
         sender_files=sender_files, receiver_files=receiver_files,
         formula_change_policies=formula_change_policies, **kwargs)
-    if transfer_evidence is None or local['verdict'] == 'ALERT':
+    if (transfer_evidence is None and not collected_transfer) or local['verdict'] == 'ALERT':
         return local
     from .custody import compare_transfer_evidence
     from .core import merge_transfer_result
     transfer = compare_transfer_evidence(
         plan, sent, registry=transfer_registry, evidence_by_artifact=transfer_evidence,
-        expected_sender_id=expected_sender_id, expected_receiver_id=expected_receiver_id)
+        expected_sender_id=expected_sender_id, expected_receiver_id=expected_receiver_id,
+        collected=collected_transfer)
     return merge_transfer_result(local, transfer)
 
 
