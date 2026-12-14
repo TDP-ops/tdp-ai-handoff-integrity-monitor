@@ -286,4 +286,17 @@ def merge_transfer_result(local, transfer):
                                          explanation="Signed transfer evidence"))
         if verdict == "ALERT" or local["verdict"] != "ALERT":
             merged["verdict"] = verdict
+    for artifact_id, outcome in transfer.get("artifacts", {}).items():
+        if outcome.get("scope") != "collected_dispatch_and_arrival":
+            continue
+        status = outcome["status"]
+        verdict = {"VERIFIED": "PASS", "ALERT": "ALERT", "UNKNOWN": "UNKNOWN"}[status]
+        item = finding(outcome["code"], verdict, artifact_id,
+                       explanation="Collected signed transfer evidence")
+        if status == "VERIFIED":
+            item["evidence_status"] = "observed"
+        item["transfer_scope"] = outcome["scope"]
+        item["stage_reasons"] = dict(outcome.get("stage_reasons", {}))
+        item["unconfirmed_stages"] = list(outcome.get("unconfirmed_stages", []))
+        merged["findings"].append(item)
     return merged
