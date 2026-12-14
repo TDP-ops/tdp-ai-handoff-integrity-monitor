@@ -388,7 +388,11 @@ def correlate_collected_transfer_checks(checks):
 
     def result(status, code):
         return {"status": status, "code": code, "checks": checks,
-                "scope": "collected_dispatch_and_arrival"}
+                "scope": "collected_dispatch_and_arrival",
+                "unconfirmed_stages": [name for name, check in checks.items()
+                                       if check["status"] == "UNKNOWN"],
+                "stage_reasons": {name: check.get("reason")
+                                  for name, check in checks.items()}}
 
     dcode = dispatch.get("dispatch_status")
     acode = arrival.get("arrival_status")
@@ -408,8 +412,12 @@ def correlate_collected_transfer_checks(checks):
         return result("ALERT", "ARRIVAL_REJECTED")
     if dispatch["status"] == "ALERT" or arrival["status"] == "ALERT":
         return result("ALERT", "TRANSFER_EVIDENCE_INVALID")
-    if dispatch["status"] != "VERIFIED" or arrival["status"] != "VERIFIED":
+    if dispatch["status"] == "UNKNOWN" and arrival["status"] == "UNKNOWN":
         return result("UNKNOWN", "TRANSFER_EVIDENCE_INCOMPLETE")
+    if dispatch["status"] != "VERIFIED":
+        return result("UNKNOWN", "DISPATCH_UNCONFIRMED")
+    if arrival["status"] != "VERIFIED":
+        return result("UNKNOWN", "ARRIVAL_UNCONFIRMED")
     a = dispatch["dispatch"]["body"]
     b = arrival["arrival"]["body"]
     from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
