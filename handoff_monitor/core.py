@@ -185,10 +185,14 @@ def compare_handoff(plan, sent, received, *, sender_files=None, receiver_files=N
         # Locally available files cannot override an observation explicitly
         # marked inaccessible or unchecked in a manifest. This still does not
         # authenticate an access="verified" claim (lot 5).
-        if (a.get("observation", {}).get("access") != "verified"
-                or b.get("observation", {}).get("access") != "verified"):
-            issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid,
-                                  "Sender or receiver access not verified in manifest"))
+        for role, artifact in (("sender", a), ("receiver", b)):
+            access = artifact.get("observation", {}).get("access")
+            if access != "verified":
+                item = finding("UNVERIFIABLE", "UNKNOWN", aid,
+                               role.capitalize() + " access not verified in manifest")
+                item["observation_role"] = role
+                item["observation_access"] = access
+                issues.append(item)
         if (a.get("observation", {}).get("source") == "receiver"
                 or b.get("observation", {}).get("source") == "sender"):
             issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid,
