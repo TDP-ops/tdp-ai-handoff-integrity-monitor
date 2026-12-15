@@ -199,6 +199,25 @@ def compare_journey_complete_validated(
             elif (result["transfer_journey_status"] == "UNKNOWN"
                   or result.get("transfer_continuity_status") == "UNKNOWN"):
                 result["verdict"] = "UNKNOWN"
+            elif (collected_transfer
+                  and result["transfer_journey_status"] == "VERIFIED"
+                  and result.get("transfer_continuity_status") == "VERIFIED"
+                  and enhanced and all(edge["verdict"] == "PASS" for edge in enhanced)):
+                # Only supersede the legacy custody placeholder. All other
+                # topology, lineage and integrity findings remain binding.
+                placeholders = {"Independent agent custody not established",
+                                "DAG custody evidence not authenticated"}
+                remaining = [issue for issue in result["findings"]
+                             if not (issue.get("code") == "UNVERIFIABLE"
+                                     and issue.get("verdict") == "UNKNOWN"
+                                     and issue.get("explanation") in placeholders
+                                     and "artifact_id" not in issue)]
+                if not any(issue.get("verdict") in ("UNKNOWN", "ALERT")
+                           for issue in remaining):
+                    result["findings"] = remaining
+                    result["verdict"] = "PASS"
+                    result["custody_status"] = "VERIFIED_COLLECTED_OBSERVATIONS"
+                    result["scope"] = "authenticated_collected_journey_observations"
         else:
             result["transfer_journey_status"] = "NOT_EVALUATED_JOURNEY_ALERT"
     # Signed receiver observations are a separate, explicit opt-in. The
