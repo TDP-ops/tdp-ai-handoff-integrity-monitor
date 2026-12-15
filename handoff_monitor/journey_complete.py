@@ -9,6 +9,35 @@ from .format_handoff import compare_handoff_with_format_health
 from .core import finding
 
 
+def _compare_collected_boundary(previous, following, transfers):
+    """Compare authenticated observations across one intermediate step."""
+    left = previous["received"]
+    right = following["sent"]
+    incoming = transfers[left["handoff_id"]]["artifacts"]
+    outgoing = transfers[right["handoff_id"]]["artifacts"]
+    results = {}
+    for aid in sorted(set(incoming) & set(outgoing)):
+        before, after = incoming[aid], outgoing[aid]
+        entry = {"status": "UNKNOWN", "code": "INTERHOP_EVIDENCE_INCOMPLETE"}
+        if before["status"] == after["status"] == "VERIFIED":
+            arrival = before["checks"]["arrival"]["arrival"]["body"]
+            dispatch = after["checks"]["dispatch"]["dispatch"]["body"]
+            if (arrival["run_id"] != dispatch["run_id"]
+                    or arrival["to_step"] != dispatch["from_step"]
+                    or arrival["receiver_id"] != dispatch["sender_id"]
+                    or arrival["artifact_id"] != dispatch["artifact_id"]):
+                entry = {"status": "ALERT", "code": "INTERHOP_CONTEXT_MISMATCH"}
+            elif arrival["artifact_version_id"] != dispatch["artifact_version_id"]:
+                entry = {"status": "UNKNOWN", "code": "INTERHOP_TRANSFORMATION_UNVERIFIED"}
+            elif (arrival["content_sha256"], arrival["size_bytes"]) != (
+                    dispatch["content_sha256"], dispatch["size_bytes"]):
+                entry = {"status": "ALERT", "code": "INTERHOP_BYTES_MISMATCH"}
+            else:
+                entry = {"status": "VERIFIED", "code": "INTERHOP_OBSERVATIONS_MATCH"}
+        results[aid] = entry
+    return results
+
+
 def compare_journey_complete_validated(
         plan, handoffs, *, file_evidence=None,
         outcome_reports_by_handoff=None, receiver_registry=None,
@@ -108,6 +137,13 @@ def compare_journey_complete_validated(
                     sender_files=evidence.get(hid, {}).get('sender_files'))
             statuses = [t["status"] for t in transfers.values()]
             result["transfer_edge_results"] = transfers
+            if collected_transfer and plan.get("journey_mode", "linear") == "linear":
+                result["transfer_continuity_results"] = [
+                    {"incoming_handoff_id": previous["sent"]["handoff_id"],
+                     "outgoing_handoff_id": following["sent"]["handoff_id"],
+                     "artifacts": _compare_collected_boundary(previous, following, transfers)}
+                    for previous, following in zip(handoffs, handoffs[1:])]
+
             result["transfer_journey_status"] = (
                 "ALERT" if "ALERT" in statuses else
                 "UNKNOWN" if not statuses or "UNKNOWN" in statuses else "VERIFIED")
