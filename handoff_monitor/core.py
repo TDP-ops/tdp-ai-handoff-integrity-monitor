@@ -286,7 +286,7 @@ def _check_authenticated_tabular_structure(path, artifact, body):
 
     kind = artifact.get("kind")
     checks = artifact.get("checks", {})
-    if kind not in ("csv", "json", "audio", "image", "xlsx", "docx", "pdf", "db_schema") or checks.get("exact_bytes") is not True:
+    if kind not in ("csv", "json", "audio", "image", "xlsx", "docx", "pdf", "db_schema", "text") or checks.get("exact_bytes") is not True:
         return None
     declared = checks.get("required_structure", [])
     quality = checks.get("quality_invariants", []) if kind == "audio" else []
@@ -299,7 +299,7 @@ def _check_authenticated_tabular_structure(path, artifact, body):
         if len(data) != size or hashlib.sha256(data).hexdigest() != body["content_sha256"]:
             return None
         with tempfile.TemporaryDirectory() as directory:
-            snapshot = Path(directory) / ("verified." + {"audio": "wav", "image": "png", "db_schema": "sqlite"}.get(kind, kind))
+            snapshot = Path(directory) / ("verified." + {"audio": "wav", "image": "png", "db_schema": "sqlite", "text": "txt"}.get(kind, kind))
             snapshot.write_bytes(data)
             issues = check_structure(kind, declared, snapshot, snapshot,
                                      artifact["artifact_id"])
