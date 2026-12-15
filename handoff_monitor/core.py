@@ -334,7 +334,11 @@ def _check_authenticated_tabular_structure(path, artifact, body):
                 ordered = compare_docx_bodies(
                     source_file=snapshot, receiver_file=snapshot,
                     require_exact_body=True)
-            return issues, health, formula, headers, ordered
+            pdf = None
+            if kind == "pdf":
+                from .pdf_fallback import compare_pdf_observations
+                pdf = compare_pdf_observations(health, health)
+            return issues, health, formula, headers, ordered, pdf
     except (OSError, ValueError):
         return None
 
@@ -344,7 +348,7 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
     merged = dict(local, transfer_result=transfer)
     merged["findings"] = list(local.get("findings", []))
     for key in ("format_results", "formula_results", "formula_header_results",
-                "docx_ordered_results"):
+                "docx_ordered_results", "pdf_results"):
         if key in local:
             merged[key] = dict(local[key])
     status = transfer["status"]
@@ -436,12 +440,17 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
                 for key, value in merged.get("formula_header_results", {}).items())
             ordered_missing = (merged.get("docx_ordered_results", {}).get(aid, {})
                                .get("code") == "DOCX_ORDERED_BODY_EVIDENCE_MISSING")
+            pdf_missing = (merged.get("pdf_results", {}).get(aid, {})
+                           .get("code") == "PDF_EVIDENCE_MISSING")
             if (missing_structure or format_missing or formula_missing
-                    or header_missing or ordered_missing):
+                    or header_missing or ordered_missing or pdf_missing):
                 evaluated = _check_authenticated_tabular_structure(
                     sender_files[aid], artifact, body)
                 if evaluated is not None:
-                    checked, health, formula, headers, ordered = evaluated
+                    checked, health, formula, headers, ordered, pdf = evaluated
+                    if pdf_missing and pdf is not None:
+                        merged["pdf_results"][aid] = dict(
+                            pdf, evidence_scope="authenticated_matching_bytes")
                     if ordered_missing and ordered is not None:
                         merged["docx_ordered_results"][aid] = dict(
                             ordered, evidence_scope="authenticated_matching_bytes")
