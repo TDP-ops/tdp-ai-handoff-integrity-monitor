@@ -360,14 +360,23 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
                 resolved_unchecked.add(aid)
         if resolved_unchecked:
             merged["receiver_checks_confirmed"] = sorted(resolved_unchecked)
-        if resolved:
+        if resolved or resolved_unchecked:
             merged["findings"] = [
                 f for f in merged["findings"]
                 if not (f.get("code") == "RECEIVER_PATH_MISSING"
-                        and f.get("artifact_id") in resolved)]
+                        and f.get("artifact_id") in resolved)
+                and not (f.get("code") == "UNVERIFIABLE"
+                         and f.get("observation_role") == "receiver"
+                         and f.get("observation_access") == "not_checked"
+                         and f.get("artifact_id") in resolved_unchecked)]
             for aid in sorted(resolved):
                 item = finding("RECEIVER_PATH_RESOLVED_BY_SIGNED_ARRIVAL", "PASS",
                                aid, "Local sender bytes match authenticated arrival")
+                item["evidence_status"] = "observed"
+                merged["findings"].append(item)
+            for aid in sorted(resolved_unchecked):
+                item = finding("RECEIVER_CHECK_CONFIRMED_BY_SIGNED_ARRIVAL", "PASS",
+                               aid, "Authenticated arrival supplies receiver observation")
                 item["evidence_status"] = "observed"
                 merged["findings"].append(item)
             if (merged["verdict"] == "UNKNOWN" and transfer["status"] == "VERIFIED"
