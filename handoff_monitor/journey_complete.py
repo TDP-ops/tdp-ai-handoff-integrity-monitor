@@ -182,7 +182,17 @@ def compare_journey_complete_validated(
             result["transfer_journey_status"] = (
                 "ALERT" if "ALERT" in statuses else
                 "UNKNOWN" if not statuses or "UNKNOWN" in statuses else "VERIFIED")
-            if result["transfer_journey_status"] == "ALERT":
+            for boundary in result.get("transfer_continuity_results", []):
+                for aid, entry in boundary["artifacts"].items():
+                    if entry["status"] == "ALERT":
+                        issue = finding(entry["code"], "ALERT", aid,
+                                        "Authenticated interhop continuity mismatch")
+                        issue["incoming_handoff_id"] = boundary["incoming_handoff_id"]
+                        issue["outgoing_handoff_id"] = boundary["outgoing_handoff_id"]
+                        result["findings"] = result["findings"] + [issue]
+            if (result["transfer_journey_status"] == "ALERT"
+                    or result.get("transfer_continuity_status") == "ALERT"
+                    or any(edge["verdict"] == "ALERT" for edge in enhanced)):
                 result["verdict"] = "ALERT"
             elif result["transfer_journey_status"] == "UNKNOWN":
                 result["verdict"] = "UNKNOWN"
