@@ -311,7 +311,21 @@ def _check_authenticated_tabular_structure(path, artifact, body):
             health = (check_wav_health(snapshot) if kind == "audio" else
                       check_png_health(snapshot) if kind == "image" else
                       check_format_health(kind=kind, file_path=snapshot))
-            return issues, health
+            formula = None
+            headers = {}
+            if kind == "xlsx":
+                from .xlsx_formula_integrity import check_xlsx_formulas
+                from .xlsx_formula_headers import review_formula_headers
+                formula = check_xlsx_formulas(
+                    source_file=snapshot, receiver_file=snapshot,
+                    allowed_formula_changes=None)
+                for check in declared:
+                    if check.get("check_type") == "xlsx_required_columns":
+                        sheet = check["sheet_name"]
+                        headers[sheet] = review_formula_headers(
+                            source_file=snapshot, receiver_file=snapshot,
+                            sheet_name=sheet, formula_result=formula)
+            return issues, health, formula, headers
     except (OSError, ValueError):
         return None
 
@@ -320,8 +334,9 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
     """Add scoped authenticated observations without weakening local findings."""
     merged = dict(local, transfer_result=transfer)
     merged["findings"] = list(local.get("findings", []))
-    if "format_results" in local:
-        merged["format_results"] = dict(local["format_results"])
+    for key in ("format_results", "formula_results", "formula_header_results"):
+        if key in local:
+            merged[key] = dict(local[key])
     status = transfer["status"]
     if status != "VERIFIED":
         verdict = "ALERT" if status == "ALERT" else "UNKNOWN"
@@ -403,11 +418,26 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
             format_key = "receiver:" + aid
             format_missing = (merged.get("format_results", {}).get(format_key, {})
                               .get("code") == "FILE_NOT_OBSERVABLE")
-            if missing_structure or format_missing:
+            formula_missing = (merged.get("formula_results", {}).get(aid, {})
+                               .get("code") == "FORMULA_BYTES_UNOBSERVABLE")
+            header_missing = any(
+                key.startswith(aid + ":")
+                and value.get("code") == "FORMULA_HEADER_OBSERVATION_UNAVAILABLE"
+                for key, value in merged.get("formula_header_results", {}).items())
+            if missing_structure or format_missing or formula_missing or header_missing:
                 evaluated = _check_authenticated_tabular_structure(
                     sender_files[aid], artifact, body)
                 if evaluated is not None:
-                    checked, health = evaluated
+                    checked, health, formula, headers = evaluated
+                    if formula_missing and formula is not None:
+                        merged["formula_results"][aid] = dict(
+                            formula, evidence_scope="authenticated_matching_bytes")
+                    for sheet, header in headers.items():
+                        key = aid + ":" + sheet
+                        if (merged.get("formula_header_results", {}).get(key, {})
+                                .get("code") == "FORMULA_HEADER_OBSERVATION_UNAVAILABLE"):
+                            merged["formula_header_results"][key] = dict(
+                                header, evidence_scope="authenticated_matching_bytes")
                     if format_missing:
                         merged["format_results"][format_key] = dict(
                             health, evidence_scope="authenticated_matching_bytes")
