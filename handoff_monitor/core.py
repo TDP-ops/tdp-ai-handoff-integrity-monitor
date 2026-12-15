@@ -465,6 +465,19 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
                 resolved.add(aid)
             if unchecked:
                 resolved_unchecked.add(aid)
+        for results_key, status_key in (
+                ("formula_results", "formula_status"),
+                ("formula_header_results", "formula_header_status")):
+            results = merged.get(results_key, {})
+            if not results:
+                continue
+            statuses = [item["status"] for item in results.values()]
+            merged[status_key] = (
+                "ALERT" if "ALERT" in statuses else
+                "PASS_SCOPED" if all(s == "PASS_SCOPED" for s in statuses)
+                else "UNKNOWN")
+            if merged[status_key] == "ALERT":
+                merged["verdict"] = "ALERT"
         if resolved_unchecked:
             merged["receiver_checks_confirmed"] = sorted(resolved_unchecked)
         if resolved or resolved_unchecked:
