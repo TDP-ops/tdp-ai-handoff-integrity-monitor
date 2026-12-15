@@ -326,7 +326,13 @@ def _check_authenticated_tabular_structure(path, artifact, body):
                         headers[sheet] = review_formula_headers(
                             source_file=snapshot, receiver_file=snapshot,
                             sheet_name=sheet, formula_result=formula)
-            return issues, health, formula, headers
+            ordered = None
+            if kind == "docx":
+                from .docx_ordered_body import compare_docx_bodies
+                ordered = compare_docx_bodies(
+                    source_file=snapshot, receiver_file=snapshot,
+                    require_exact_body=True)
+            return issues, health, formula, headers, ordered
     except (OSError, ValueError):
         return None
 
@@ -335,7 +341,8 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
     """Add scoped authenticated observations without weakening local findings."""
     merged = dict(local, transfer_result=transfer)
     merged["findings"] = list(local.get("findings", []))
-    for key in ("format_results", "formula_results", "formula_header_results"):
+    for key in ("format_results", "formula_results", "formula_header_results",
+                "docx_ordered_results"):
         if key in local:
             merged[key] = dict(local[key])
     status = transfer["status"]
@@ -425,11 +432,17 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
                 key.startswith(aid + ":")
                 and value.get("code") == "FORMULA_HEADER_OBSERVATION_UNAVAILABLE"
                 for key, value in merged.get("formula_header_results", {}).items())
-            if missing_structure or format_missing or formula_missing or header_missing:
+            ordered_missing = (merged.get("docx_ordered_results", {}).get(aid, {})
+                               .get("code") == "DOCX_ORDERED_BODY_EVIDENCE_MISSING")
+            if (missing_structure or format_missing or formula_missing
+                    or header_missing or ordered_missing):
                 evaluated = _check_authenticated_tabular_structure(
                     sender_files[aid], artifact, body)
                 if evaluated is not None:
-                    checked, health, formula, headers = evaluated
+                    checked, health, formula, headers, ordered = evaluated
+                    if ordered_missing and ordered is not None:
+                        merged["docx_ordered_results"][aid] = dict(
+                            ordered, evidence_scope="authenticated_matching_bytes")
                     if formula_missing and formula is not None:
                         merged["formula_results"][aid] = dict(
                             formula, evidence_scope="authenticated_matching_bytes")
