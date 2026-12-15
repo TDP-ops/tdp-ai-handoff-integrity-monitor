@@ -383,6 +383,30 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
                     "Local sender bytes differ from authenticated arrival"))
                 merged["verdict"] = "ALERT"
                 continue
+            missing_structure = [
+                f for f in merged["findings"]
+                if f.get("artifact_id") == aid
+                and f.get("verdict") == "UNKNOWN"
+                and f.get("observation_role") == "receiver"
+                and f.get("structure_evidence_missing") is True
+                and f.get("structure_kind") == artifact.get("kind")]
+            if missing_structure:
+                checked = _check_authenticated_tabular_structure(
+                    sender_files[aid], artifact, body)
+                if checked is not None:
+                    if not checked:
+                        merged["findings"] = [
+                            f for f in merged["findings"]
+                            if f not in missing_structure]
+                        item = finding(
+                            "STRUCTURE_CONFIRMED_BY_SIGNED_ARRIVAL", "PASS", aid,
+                            "Required structure checked on matching authenticated bytes")
+                        item["evidence_status"] = "observed"
+                        merged["findings"].append(item)
+                    elif any(f.get("verdict") == "ALERT" for f in checked):
+                        merged["findings"].extend(
+                            f for f in checked if f.get("verdict") == "ALERT")
+                        merged["verdict"] = "ALERT"
             if missing_path:
                 resolved.add(aid)
             if unchecked:
