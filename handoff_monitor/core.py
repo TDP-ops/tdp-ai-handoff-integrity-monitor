@@ -286,7 +286,7 @@ def _check_authenticated_tabular_structure(path, artifact, body):
 
     kind = artifact.get("kind")
     checks = artifact.get("checks", {})
-    if kind not in ("csv", "json", "audio", "image") or checks.get("exact_bytes") is not True:
+    if kind not in ("csv", "json", "audio", "image", "xlsx") or checks.get("exact_bytes") is not True:
         return None
     declared = checks.get("required_structure", [])
     quality = checks.get("quality_invariants", []) if kind == "audio" else []
