@@ -187,8 +187,14 @@ def check_structure(kind, checks, sender_path, receiver_path, artifact_id):
             continue
         for role, path in (("sender", sender_path), ("receiver", receiver_path)):
             if path is None:
-                issues.append(finding("UNVERIFIABLE", "UNKNOWN", artifact_id,
-                                      role + " local structure bytes unavailable"))
+                item = finding("UNVERIFIABLE", "UNKNOWN", artifact_id,
+                               role + " local structure bytes unavailable")
+                if kind in ("csv", "json"):
+                    item["structure_kind"] = kind
+                    item["structure_check_type"] = typ
+                    item["observation_role"] = role
+                    item["structure_evidence_missing"] = True
+                issues.append(item)
                 continue
             if typ == "csv_required_columns":
                 try:
