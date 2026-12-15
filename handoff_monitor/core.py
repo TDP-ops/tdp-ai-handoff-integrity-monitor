@@ -286,7 +286,7 @@ def _check_authenticated_tabular_structure(path, artifact, body):
 
     kind = artifact.get("kind")
     checks = artifact.get("checks", {})
-    if kind not in ("csv", "json", "audio", "image", "xlsx", "docx") or checks.get("exact_bytes") is not True:
+    if kind not in ("csv", "json", "audio", "image", "xlsx", "docx", "pdf") or checks.get("exact_bytes") is not True:
         return None
     declared = checks.get("required_structure", [])
     quality = checks.get("quality_invariants", []) if kind == "audio" else []
@@ -308,9 +308,11 @@ def _check_authenticated_tabular_structure(path, artifact, body):
                     quality, snapshot, snapshot, artifact["artifact_id"]))
             from .format_health import check_format_health
             from .media_format_health import check_png_health, check_wav_health
+            from .pdf_fallback import observe_pdf_pages
             health = (check_wav_health(snapshot) if kind == "audio" else
                       check_png_health(snapshot) if kind == "image" else
                       None if kind == "docx" else
+                      observe_pdf_pages(snapshot) if kind == "pdf" else
                       check_format_health(kind=kind, file_path=snapshot))
             formula = None
             headers = {}
