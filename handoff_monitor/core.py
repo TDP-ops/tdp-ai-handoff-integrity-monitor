@@ -279,6 +279,35 @@ def compare_handoff(plan, sent, received, *, sender_files=None, receiver_files=N
     return {"handoff_id": sent.get("handoff_id"), "verdict": verdict, "findings": issues}
 
 
+def _check_authenticated_tabular_structure(path, artifact, body):
+    """Check a private snapshot matching the authenticated arrival."""
+    import tempfile
+    from .structure import check_structure
+
+    kind = artifact.get("kind")
+    checks = artifact.get("checks", {})
+    if kind not in ("csv", "json") or checks.get("exact_bytes") is not True:
+        return None
+    declared = checks.get("required_structure", [])
+    if not declared:
+        return None
+    size = body["size_bytes"]
+    if type(size) is not int or not 0 <= size <= 32 * 1024 * 1024:
+        return None
+    try:
+        with Path(path).open("rb") as stream:
+            data = stream.read(size + 1)
+        if len(data) != size or hashlib.sha256(data).hexdigest() != body["content_sha256"]:
+            return None
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = Path(directory) / ("verified." + kind)
+            snapshot.write_bytes(data)
+            return check_structure(kind, declared, snapshot, snapshot,
+                                   artifact["artifact_id"])
+    except (OSError, ValueError):
+        return None
+
+
 def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
     """Add scoped authenticated observations without weakening local findings."""
     merged = dict(local, transfer_result=transfer)
