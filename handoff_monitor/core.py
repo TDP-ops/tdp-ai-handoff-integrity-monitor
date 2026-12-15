@@ -290,8 +290,6 @@ def _check_authenticated_tabular_structure(path, artifact, body):
         return None
     declared = checks.get("required_structure", [])
     quality = checks.get("quality_invariants", []) if kind == "audio" else []
-    if not declared and not quality:
-        return None
     size = body["size_bytes"]
     if type(size) is not int or not 0 <= size <= 32 * 1024 * 1024:
         return None
@@ -308,7 +306,12 @@ def _check_authenticated_tabular_structure(path, artifact, body):
             if kind == "audio":
                 issues.extend(check_audio_quality(
                     quality, snapshot, snapshot, artifact["artifact_id"]))
-            return issues
+            from .format_health import check_format_health
+            from .media_format_health import check_png_health, check_wav_health
+            health = (check_wav_health(snapshot) if kind == "audio" else
+                      check_png_health(snapshot) if kind == "image" else
+                      check_format_health(kind=kind, file_path=snapshot))
+            return issues, health
     except (OSError, ValueError):
         return None
 
@@ -317,6 +320,8 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
     """Add scoped authenticated observations without weakening local findings."""
     merged = dict(local, transfer_result=transfer)
     merged["findings"] = list(local.get("findings", []))
+    if "format_results" in local:
+        merged["format_results"] = dict(local["format_results"])
     status = transfer["status"]
     if status != "VERIFIED":
         verdict = "ALERT" if status == "ALERT" else "UNKNOWN"
@@ -395,11 +400,25 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
                 and f.get("observation_role") == "receiver"
                 and f.get("structure_evidence_missing") is True
                 and f.get("structure_kind") == artifact.get("kind")]
-            if missing_structure:
-                checked = _check_authenticated_tabular_structure(
+            format_key = "receiver:" + aid
+            format_missing = (merged.get("format_results", {}).get(format_key, {})
+                              .get("code") == "FILE_NOT_OBSERVABLE")
+            if missing_structure or format_missing:
+                evaluated = _check_authenticated_tabular_structure(
                     sender_files[aid], artifact, body)
-                if checked is not None:
-                    if not checked:
+                if evaluated is not None:
+                    checked, health = evaluated
+                    if format_missing:
+                        merged["format_results"][format_key] = dict(
+                            health, evidence_scope="authenticated_matching_bytes")
+                        statuses = [v["status"] for v in merged["format_results"].values()]
+                        merged["format_status"] = (
+                            "ALERT" if "ALERT" in statuses else
+                            "PASS_SCOPED" if all(s == "PASS_SCOPED" for s in statuses)
+                            else "UNKNOWN")
+                        if merged["format_status"] == "ALERT":
+                            merged["verdict"] = "ALERT"
+                    if not checked and missing_structure:
                         merged["findings"] = [
                             f for f in merged["findings"]
                             if f not in missing_structure]
