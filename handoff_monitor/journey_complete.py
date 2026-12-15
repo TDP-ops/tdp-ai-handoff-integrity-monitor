@@ -38,6 +38,21 @@ def _compare_collected_boundary(previous, following, transfers):
     return results
 
 
+def _dag_collected_boundaries(handoffs):
+    """Use the final validated attempt on each declared edge."""
+    final = {}
+    for hop in handoffs:
+        sent = hop["sent"]
+        edge = (sent["from_step"], sent["to_step"])
+        number = sent.get("attempt_number", 1)
+        if edge not in final or number > final[edge]["sent"].get("attempt_number", 1):
+            final[edge] = hop
+    return [(previous, following)
+            for edge, previous in sorted(final.items())
+            for next_edge, following in sorted(final.items())
+            if edge[1] == next_edge[0]]
+
+
 def compare_journey_complete_validated(
         plan, handoffs, *, file_evidence=None,
         outcome_reports_by_handoff=None, receiver_registry=None,
@@ -137,12 +152,15 @@ def compare_journey_complete_validated(
                     sender_files=evidence.get(hid, {}).get('sender_files'))
             statuses = [t["status"] for t in transfers.values()]
             result["transfer_edge_results"] = transfers
-            if collected_transfer and plan.get("journey_mode", "linear") == "linear":
+            if collected_transfer:
+                boundaries = (_dag_collected_boundaries(handoffs)
+                              if plan.get("journey_mode", "linear") == "dag"
+                              else zip(handoffs, handoffs[1:]))
                 result["transfer_continuity_results"] = [
                     {"incoming_handoff_id": previous["sent"]["handoff_id"],
                      "outgoing_handoff_id": following["sent"]["handoff_id"],
                      "artifacts": _compare_collected_boundary(previous, following, transfers)}
-                    for previous, following in zip(handoffs, handoffs[1:])]
+                    for previous, following in boundaries]
 
             result["transfer_journey_status"] = (
                 "ALERT" if "ALERT" in statuses else
