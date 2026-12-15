@@ -161,6 +161,23 @@ def compare_journey_complete_validated(
                      "outgoing_handoff_id": following["sent"]["handoff_id"],
                      "artifacts": _compare_collected_boundary(previous, following, transfers)}
                     for previous, following in boundaries]
+                continuity = result["transfer_continuity_results"]
+                boundary_statuses = []
+                for boundary in continuity:
+                    artifact_statuses = [entry["status"]
+                                         for entry in boundary["artifacts"].values()]
+                    boundary["status"] = (
+                        "ALERT" if "ALERT" in artifact_statuses else
+                        "VERIFIED" if artifact_statuses and all(
+                            status == "VERIFIED" for status in artifact_statuses)
+                        else "UNKNOWN")
+                    boundary_statuses.append(boundary["status"])
+                result["transfer_continuity_status"] = (
+                    "ALERT" if "ALERT" in boundary_statuses else
+                    "NOT_APPLICABLE" if not boundary_statuses else
+                    "VERIFIED" if all(status == "VERIFIED"
+                                      for status in boundary_statuses)
+                    else "UNKNOWN")
 
             result["transfer_journey_status"] = (
                 "ALERT" if "ALERT" in statuses else
