@@ -282,14 +282,15 @@ def compare_handoff(plan, sent, received, *, sender_files=None, receiver_files=N
 def _check_authenticated_tabular_structure(path, artifact, body):
     """Check a private snapshot matching the authenticated arrival."""
     import tempfile
-    from .structure import check_structure
+    from .structure import check_structure, check_audio_quality
 
     kind = artifact.get("kind")
     checks = artifact.get("checks", {})
-    if kind not in ("csv", "json") or checks.get("exact_bytes") is not True:
+    if kind not in ("csv", "json", "audio") or checks.get("exact_bytes") is not True:
         return None
     declared = checks.get("required_structure", [])
-    if not declared:
+    quality = checks.get("quality_invariants", []) if kind == "audio" else []
+    if not declared and not quality:
         return None
     size = body["size_bytes"]
     if type(size) is not int or not 0 <= size <= 32 * 1024 * 1024:
@@ -300,10 +301,14 @@ def _check_authenticated_tabular_structure(path, artifact, body):
         if len(data) != size or hashlib.sha256(data).hexdigest() != body["content_sha256"]:
             return None
         with tempfile.TemporaryDirectory() as directory:
-            snapshot = Path(directory) / ("verified." + kind)
+            snapshot = Path(directory) / ("verified." + ("wav" if kind == "audio" else kind))
             snapshot.write_bytes(data)
-            return check_structure(kind, declared, snapshot, snapshot,
-                                   artifact["artifact_id"])
+            issues = check_structure(kind, declared, snapshot, snapshot,
+                                     artifact["artifact_id"])
+            if kind == "audio":
+                issues.extend(check_audio_quality(
+                    quality, snapshot, snapshot, artifact["artifact_id"]))
+            return issues
     except (OSError, ValueError):
         return None
 

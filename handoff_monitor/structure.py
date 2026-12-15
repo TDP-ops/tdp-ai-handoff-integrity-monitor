@@ -99,8 +99,12 @@ def check_audio_quality(checks, sender_path, receiver_path, artifact_id):
             continue
         for role, path in (("sender", sender_path), ("receiver", receiver_path)):
             if path is None:
-                issues.append(finding("UNVERIFIABLE", "UNKNOWN", artifact_id,
-                                      role + " WAV observation unavailable"))
+                item = finding("UNVERIFIABLE", "UNKNOWN", artifact_id,
+                               role + " WAV observation unavailable")
+                item.update(structure_kind="audio",
+                            structure_check_type="audio_min_sample_rate_hz",
+                            observation_role=role, structure_evidence_missing=True)
+                issues.append(item)
                 continue
             try:
                 _count, rate = _wav_metadata(path)
@@ -189,7 +193,7 @@ def check_structure(kind, checks, sender_path, receiver_path, artifact_id):
             if path is None:
                 item = finding("UNVERIFIABLE", "UNKNOWN", artifact_id,
                                role + " local structure bytes unavailable")
-                if kind in ("csv", "json"):
+                if kind in ("csv", "json", "audio"):
                     item["structure_kind"] = kind
                     item["structure_check_type"] = typ
                     item["observation_role"] = role
