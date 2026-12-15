@@ -193,7 +193,7 @@ def check_structure(kind, checks, sender_path, receiver_path, artifact_id):
             if path is None:
                 item = finding("UNVERIFIABLE", "UNKNOWN", artifact_id,
                                role + " local structure bytes unavailable")
-                if kind in ("csv", "json", "audio", "image", "xlsx", "docx", "pdf"):
+                if kind in ("csv", "json", "audio", "image", "xlsx", "docx", "pdf", "db_schema"):
                     item["structure_kind"] = kind
                     item["structure_check_type"] = typ
                     item["observation_role"] = role
