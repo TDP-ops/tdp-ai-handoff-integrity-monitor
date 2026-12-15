@@ -337,7 +337,7 @@ def _check_authenticated_tabular_structure(path, artifact, body):
             pdf = None
             if kind == "pdf":
                 from .pdf_fallback import compare_pdf_observations
-                pdf = compare_pdf_observations(health, health)
+                pdf = compare_pdf_observations(snapshot, snapshot)
             return issues, health, formula, headers, ordered, pdf
     except (OSError, ValueError):
         return None
