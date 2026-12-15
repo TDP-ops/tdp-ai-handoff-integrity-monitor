@@ -306,6 +306,7 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
     if received is not None:
         inventory = {a["artifact_id"]: a for a in received.get("artifacts", [])}
         resolved = set()
+        resolved_unchecked = set()
         for aid, outcome in transfer.get("artifacts", {}).items():
             if (outcome.get("scope") != "collected_dispatch_and_arrival"
                     or outcome.get("status") != "VERIFIED"):
@@ -328,9 +329,15 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
             if not all(artifact.get(field) == body[field]
                        for field in ("content_sha256", "size_bytes")):
                 continue
-            if not any(f.get("artifact_id") == aid
-                       and f.get("code") == "RECEIVER_PATH_MISSING"
-                       for f in merged["findings"]):
+            missing_path = any(f.get("artifact_id") == aid
+                               and f.get("code") == "RECEIVER_PATH_MISSING"
+                               for f in merged["findings"])
+            unchecked = any(f.get("artifact_id") == aid
+                            and f.get("code") == "UNVERIFIABLE"
+                            and f.get("observation_role") == "receiver"
+                            and f.get("observation_access") == "not_checked"
+                            for f in merged["findings"])
+            if not (missing_path or unchecked):
                 continue
             # The missing-path branch also skipped the local sender read.
             if aid not in (sender_files or {}):
@@ -347,7 +354,12 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
                     "Local sender bytes differ from authenticated arrival"))
                 merged["verdict"] = "ALERT"
                 continue
-            resolved.add(aid)
+            if missing_path:
+                resolved.add(aid)
+            if unchecked:
+                resolved_unchecked.add(aid)
+        if resolved_unchecked:
+            merged["receiver_checks_confirmed"] = sorted(resolved_unchecked)
         if resolved:
             merged["findings"] = [
                 f for f in merged["findings"]
