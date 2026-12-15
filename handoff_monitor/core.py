@@ -493,7 +493,8 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
         for results_key, status_key in (
                 ("formula_results", "formula_status"),
                 ("formula_header_results", "formula_header_status"),
-                ("docx_ordered_results", "docx_ordered_status")):
+                ("docx_ordered_results", "docx_ordered_status"),
+                ("pdf_results", "pdf_status")):
             results = merged.get(results_key, {})
             if not results:
                 continue
