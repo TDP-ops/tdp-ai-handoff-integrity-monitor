@@ -286,7 +286,7 @@ def _check_authenticated_tabular_structure(path, artifact, body):
 
     kind = artifact.get("kind")
     checks = artifact.get("checks", {})
-    if kind not in ("csv", "json", "audio", "image", "xlsx") or checks.get("exact_bytes") is not True:
+    if kind not in ("csv", "json", "audio", "image", "xlsx", "docx") or checks.get("exact_bytes") is not True:
         return None
     declared = checks.get("required_structure", [])
     quality = checks.get("quality_invariants", []) if kind == "audio" else []
@@ -310,6 +310,7 @@ def _check_authenticated_tabular_structure(path, artifact, body):
             from .media_format_health import check_png_health, check_wav_health
             health = (check_wav_health(snapshot) if kind == "audio" else
                       check_png_health(snapshot) if kind == "image" else
+                      None if kind == "docx" else
                       check_format_health(kind=kind, file_path=snapshot))
             formula = None
             headers = {}
@@ -438,7 +439,7 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
                                 .get("code") == "FORMULA_HEADER_OBSERVATION_UNAVAILABLE"):
                             merged["formula_header_results"][key] = dict(
                                 header, evidence_scope="authenticated_matching_bytes")
-                    if format_missing:
+                    if format_missing and health is not None:
                         merged["format_results"][format_key] = dict(
                             health, evidence_scope="authenticated_matching_bytes")
                         statuses = [v["status"] for v in merged["format_results"].values()]
