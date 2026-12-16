@@ -402,11 +402,17 @@ def verifier(root):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("sender", "prepare-sender-evidence", "confirm-sender-upload", "receiver", "prepare-receiver-arrivals", "verifier"))
+    parser.add_argument("stage", choices=("sender", "prepare-sender-evidence", "confirm-sender-upload", "receiver", "prepare-receiver-arrivals", "verifier", "verify-collected"))
     parser.add_argument("--root", type=Path, default=Path("lot5-transfer"))
     parser.add_argument("--upload-artifact-id")
     parser.add_argument("--upload-artifact-digest")
     args = parser.parse_args()
+    if args.stage == "verify-collected":
+        result = verify_collected_cases(args.root)
+        _write(args.root / "verifier" / "collected-results.json", result)
+        for name, outcome in result["outcomes"].items():
+            print(f"V: collected {name} => {outcome['status']} / {outcome['code']}")
+        return
     if args.stage == "confirm-sender-upload":
         confirm_sender_upload(args.root, args.upload_artifact_id,
                               args.upload_artifact_digest or "")
