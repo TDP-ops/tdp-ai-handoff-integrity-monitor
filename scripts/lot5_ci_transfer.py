@@ -313,7 +313,7 @@ def verifier(root):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("sender", "prepare-sender-evidence", "confirm-sender-upload", "receiver", "verifier"))
+    parser.add_argument("stage", choices=("sender", "prepare-sender-evidence", "confirm-sender-upload", "receiver", "prepare-receiver-arrivals", "verifier"))
     parser.add_argument("--root", type=Path, default=Path("lot5-transfer"))
     parser.add_argument("--upload-artifact-id")
     parser.add_argument("--upload-artifact-digest")
@@ -323,7 +323,8 @@ def main():
                               args.upload_artifact_digest or "")
         return
     {"sender": sender, "prepare-sender-evidence": prepare_sender_evidence,
-     "receiver": receiver, "verifier": verifier}[args.stage](args.root)
+     "receiver": receiver, "prepare-receiver-arrivals": prepare_receiver_arrivals,
+     "verifier": verifier}[args.stage](args.root)
 
 
 if __name__ == "__main__":
