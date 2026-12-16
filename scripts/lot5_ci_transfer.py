@@ -17,6 +17,8 @@ RUN_ID = "RUN-LOT5-CI-SYNTHETIC"
 ARTIFACT_ID = "ART-LOT5-001"
 RECEIVER_ID = "B-CI"
 KEY_ID = "K-CI"
+SENDER_ID = "A-CI"
+SENDER_KEY_ID = "K-A-CI"
 
 
 def _write(path, value):
@@ -52,6 +54,55 @@ def sender(root):
             "expected_sha256": sha, "expected_size": len(raw),
         })
     print("A: sender synthetic package prepared and hashed")
+
+
+def prepare_sender_evidence(root):
+    """Prepare synthetic manifests and a private sender key before upload."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding, PrivateFormat, PublicFormat, NoEncryption)
+    from handoff_monitor.validation import _validators
+
+    output = root / "sender"
+    private = root / "sender-private"
+    private.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = Ed25519PrivateKey.generate()
+    with (private / "private.key").open("xb", opener=_private_opener) as stream:
+        stream.write(key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()))
+    (output / "sender-public.key").write_bytes(
+        key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
+    validators = _validators()
+    for name in CASES:
+        expected = _read(output / f"{name}.expected.json")
+        contract = {"contract_id": "C-AB", "version": "V1",
+                    "from_step": "A", "to_step": "B",
+                    "required_artifact_ids": [ARTIFACT_ID],
+                    "accepted_versions": {ARTIFACT_ID: ["V1"]},
+                    "required_rule_ids": [], "allowed_transforms": [],
+                    "allowed_lifecycle_events": []}
+        plan = {"run_id": RUN_ID, "plan_version": "V1", "steps": ["A", "B"],
+                "contracts": [contract], "critical_rule_ids": []}
+        sent = {"event_id": "SEND-" + name.upper(), "run_id": RUN_ID,
+                "handoff_id": expected["handoff_id"], "from_step": "A",
+                "to_step": "B", "contract_id": "C-AB", "contract_version": "V1",
+                "manifest_role": "sent", "rule_ids": [], "artifacts": [{
+                    "artifact_id": ARTIFACT_ID, "artifact_version_id": "V1",
+                    "kind": "other", "required": True,
+                    "content_sha256": expected["expected_sha256"],
+                    "size_bytes": expected["expected_size"],
+                    "observation": {"source": "sender", "access": "verified",
+                                    "hash_computed_from_bytes": True},
+                    "checks": {"exact_bytes": True}}]}
+        validators["run_plan"].validate(plan)
+        validators["event"].validate(sent)
+        _write(output / f"{name}.plan.json", plan)
+        _write(output / f"{name}.sent.json", sent)
+    print("A: sender manifests and key prepared; dispatch not yet confirmed")
+
+
+def _private_opener(path, flags):
+    import os
+    return os.open(path, flags, 0o600)
 
 
 def receiver(root):
@@ -176,10 +227,11 @@ def verifier(root):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("sender", "receiver", "verifier"))
+    parser.add_argument("stage", choices=("sender", "prepare-sender-evidence", "receiver", "verifier"))
     parser.add_argument("--root", type=Path, default=Path("lot5-transfer"))
     args = parser.parse_args()
-    {"sender": sender, "receiver": receiver, "verifier": verifier}[args.stage](args.root)
+    {"sender": sender, "prepare-sender-evidence": prepare_sender_evidence,
+     "receiver": receiver, "verifier": verifier}[args.stage](args.root)
 
 
 if __name__ == "__main__":
