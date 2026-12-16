@@ -380,6 +380,33 @@ def prepare_continuity_scenario(root):
     _write(root / "continuity" / "scenario.json", {"plan": plan, "handoffs": hops})
 
 
+def prepare_continuity_dispatch(root):
+    """Sign the first dispatch in the synthetic continuity scenario."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from handoff_monitor.sender_adapter import observe_dispatch
+
+    scenario = _read(root / "continuity" / "scenario.json")
+    sent = scenario["handoffs"][0]["sent"]
+    key = Ed25519PrivateKey.from_private_bytes(
+        (root / "sender-private" / "private.key").read_bytes())
+    target = root / "continuity" / "ab-payload.bin"
+
+    def dispatch(data, destination):
+        if destination != "B":
+            return False
+        with target.open("xb") as stream:
+            stream.write(data)
+        return True
+
+    result = observe_dispatch(
+        plan=scenario["plan"], sent=sent, artifact_id=ARTIFACT_ID,
+        file_path=root / "sender" / "observed.bin",
+        sender_id=SENDER_ID, key_id=SENDER_KEY_ID, private_key=key,
+        dispatch=dispatch)
+    assert result["dispatch"]["body"]["code"] == "TRANSPORT_ACCEPTED", result
+    _write(root / "continuity" / "ab-dispatch.json", [result["dispatch"]])
+
+
 def verifier(root):
     source = root / "sender"
     received = root / "published-receiver"
