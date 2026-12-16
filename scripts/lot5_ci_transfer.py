@@ -529,6 +529,39 @@ def verify_continuity_scenario(root):
     return result
 
 
+def prepare_parallel_scenario(root):
+    """Prepare a synthetic diamond DAG with unchanged artifact identity."""
+    from copy import deepcopy
+    from handoff_monitor.validation import _validators
+
+    source = root / "sender"
+    plan = _read(source / "received.plan.json")
+    template = _read(source / "received.sent.json")
+    contract = plan["contracts"][0]
+    plan.update(run_id="RUN-LOT5-CI-PARALLEL", journey_mode="dag",
+                steps=["A", "B", "C", "D"], contracts=[])
+    hops = []
+    validators = _validators()
+    for start, end in (("A", "B"), ("A", "C"), ("B", "D"), ("C", "D")):
+        edge = start + end
+        policy = deepcopy(contract)
+        policy.update(contract_id="C-" + edge, from_step=start, to_step=end)
+        plan["contracts"].append(policy)
+        sent = deepcopy(template)
+        sent.update(run_id=plan["run_id"], handoff_id="HD-PARALLEL-" + edge,
+                    event_id="SEND-PARALLEL-" + edge, from_step=start,
+                    to_step=end, contract_id=policy["contract_id"])
+        received = deepcopy(sent)
+        received.update(event_id="RECV-PARALLEL-" + edge, manifest_role="received")
+        for artifact in received["artifacts"]:
+            artifact["observation"]["source"] = "receiver"
+        validators["event"].validate(sent)
+        validators["event"].validate(received)
+        hops.append({"sent": sent, "received": received})
+    validators["run_plan"].validate(plan)
+    _write(root / "parallel" / "scenario.json", {"plan": plan, "handoffs": hops})
+
+
 def verifier(root):
     source = root / "sender"
     received = root / "published-receiver"
