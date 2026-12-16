@@ -449,6 +449,34 @@ def prepare_continuity_relay(root):
     _write(directory / "bc-dispatch.json", [result["dispatch"]])
 
 
+def prepare_continuity_destination(root):
+    """Sign C's synthetic arrival with a distinct destination key."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from handoff_monitor.receiver_adapter import observe_arrival
+    from handoff_monitor.receiver_evidence import MAX_BYTES
+
+    directory = root / "continuity"
+    scenario = _read(directory / "scenario.json")
+    sent = scenario["handoffs"][1]["sent"]
+    key = Ed25519PrivateKey.generate()
+
+    def receive(handoff_id, artifact_id):
+        if handoff_id != sent["handoff_id"] or artifact_id != ARTIFACT_ID:
+            raise ValueError("Unexpected destination context")
+        with (directory / "bc-payload.bin").open("rb") as stream:
+            return stream.read(MAX_BYTES + 1)
+
+    arrival = observe_arrival(
+        plan=scenario["plan"], sent=sent, artifact_id=ARTIFACT_ID,
+        receiver_id="C-CI", key_id="K-C-CI", private_key=key,
+        receive=receive)
+    assert arrival["body"]["code"] == "ARRIVAL_OBSERVED", arrival
+    _write(directory / "bc-arrival.json", [arrival])
+    (directory / "c-public.key").write_bytes(
+        key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
+
+
 def verifier(root):
     source = root / "sender"
     received = root / "published-receiver"
