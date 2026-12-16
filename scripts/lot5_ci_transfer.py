@@ -333,6 +333,17 @@ def verify_collected_cases(root):
         assert dispatch["status"] == "VERIFIED", (name, dispatch)
         assert arrival["authentication_status"] == "VERIFIED_SIGNATURE", (name, arrival)
         assert arrival["reason"] == "arrival_bytes_mismatch", (name, arrival)
+    missing = outcomes["missing"]
+    artifact = missing["artifacts"][ARTIFACT_ID]
+    assert missing["status"] == "UNKNOWN", missing
+    assert (artifact["status"], artifact["code"]) == (
+        "UNKNOWN", "ARRIVAL_UNCONFIRMED"), artifact
+    assert artifact["checks"]["dispatch"]["status"] == "VERIFIED", artifact
+    arrival = artifact["checks"]["arrival"]
+    assert arrival["authentication_status"] == "VERIFIED_SIGNATURE", arrival
+    assert arrival["status"] == "UNKNOWN", arrival
+    assert arrival["arrival_status"] == "ARRIVAL_OUTCOME_UNKNOWN", arrival
+    assert artifact["unconfirmed_stages"] == ["arrival"], artifact
     return {"collection": collection, "outcomes": outcomes}
 
 
