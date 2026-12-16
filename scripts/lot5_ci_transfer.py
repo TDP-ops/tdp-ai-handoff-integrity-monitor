@@ -105,6 +105,47 @@ def _private_opener(path, flags):
     return os.open(path, flags, 0o600)
 
 
+def confirm_sender_upload(root, artifact_id, artifact_digest):
+    """Record a successful synthetic CI upload, using trusted workflow outputs.
+
+    This is a CI adapter, not independent proof of external transport.
+    The workflow must invoke it only after upload-artifact succeeds.
+    """
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from handoff_monitor.sender_adapter import observe_dispatch
+
+    if (not artifact_id or not artifact_id.isascii() or not artifact_id.isdecimal()
+            or int(artifact_id) <= 0 or len(artifact_digest) != 64
+            or any(c not in "0123456789abcdef" for c in artifact_digest)):
+        raise ValueError("Missing or invalid successful upload outputs")
+    source = root / "sender"
+    private = root / "sender-private"
+    output = root / "published-sender"
+    output.mkdir(parents=True, exist_ok=True)
+    key = Ed25519PrivateKey.from_private_bytes((private / "private.key").read_bytes())
+    records = []
+    for name in CASES:
+        plan = _read(source / f"{name}.plan.json")
+        sent = _read(source / f"{name}.sent.json")
+        expected = _read(source / f"{name}.expected.json")
+
+        def confirmed(data, destination):
+            return (destination == "B"
+                    and hashlib.sha256(data).hexdigest() == expected["expected_sha256"]
+                    and len(data) == expected["expected_size"])
+
+        report = observe_dispatch(
+            plan=plan, sent=sent, artifact_id=ARTIFACT_ID,
+            file_path=source / "observed.bin", sender_id=SENDER_ID,
+            key_id=SENDER_KEY_ID, private_key=key, dispatch=confirmed)
+        assert report["dispatch"]["body"]["code"] == "TRANSPORT_ACCEPTED"
+        records.append(report["dispatch"])
+    _write(output / "dispatch.json", records)
+    _write(output / "upload.json", {"artifact_id": artifact_id,
+                                    "artifact_digest": artifact_digest})
+    print("A: successful CI upload recorded with signed dispatch observations")
+
+
 def receiver(root):
     source = root / "sender"
     output = root / "receiver"
@@ -227,9 +268,15 @@ def verifier(root):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("sender", "prepare-sender-evidence", "receiver", "verifier"))
+    parser.add_argument("stage", choices=("sender", "prepare-sender-evidence", "confirm-sender-upload", "receiver", "verifier"))
     parser.add_argument("--root", type=Path, default=Path("lot5-transfer"))
+    parser.add_argument("--upload-artifact-id")
+    parser.add_argument("--upload-artifact-digest")
     args = parser.parse_args()
+    if args.stage == "confirm-sender-upload":
+        confirm_sender_upload(args.root, args.upload_artifact_id,
+                              args.upload_artifact_digest or "")
+        return
     {"sender": sender, "prepare-sender-evidence": prepare_sender_evidence,
      "receiver": receiver, "verifier": verifier}[args.stage](args.root)
 
