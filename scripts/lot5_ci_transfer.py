@@ -347,6 +347,39 @@ def verify_collected_cases(root):
     return {"collection": collection, "outcomes": outcomes}
 
 
+def prepare_continuity_scenario(root):
+    """Prepare a separate synthetic two-hop journey using the existing bytes."""
+    from copy import deepcopy
+    from handoff_monitor.validation import _validators
+
+    source = root / "sender"
+    plan = _read(source / "received.plan.json")
+    first = _read(source / "received.sent.json")
+    plan["run_id"] = "RUN-LOT5-CI-CONTINUITY"
+    plan["steps"] = ["A", "B", "C"]
+    second_contract = deepcopy(plan["contracts"][0])
+    second_contract.update(contract_id="C-BC", from_step="B", to_step="C")
+    plan["contracts"].append(second_contract)
+    first.update(run_id=plan["run_id"], handoff_id="HD-CONTINUITY-AB",
+                 event_id="SEND-CONTINUITY-AB")
+    second = deepcopy(first)
+    second.update(handoff_id="HD-CONTINUITY-BC", event_id="SEND-CONTINUITY-BC",
+                  from_step="B", to_step="C", contract_id="C-BC")
+    validators = _validators()
+    validators["run_plan"].validate(plan)
+    hops = []
+    for sent in (first, second):
+        received = deepcopy(sent)
+        received.update(event_id=sent["event_id"].replace("SEND-", "RECV-", 1),
+                        manifest_role="received")
+        for artifact in received["artifacts"]:
+            artifact["observation"]["source"] = "receiver"
+        validators["event"].validate(sent)
+        validators["event"].validate(received)
+        hops.append({"sent": sent, "received": received})
+    _write(root / "continuity" / "scenario.json", {"plan": plan, "handoffs": hops})
+
+
 def verifier(root):
     source = root / "sender"
     received = root / "published-receiver"
