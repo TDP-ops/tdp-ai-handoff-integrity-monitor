@@ -477,6 +477,58 @@ def prepare_continuity_destination(root):
         key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
 
 
+def verify_continuity_scenario(root):
+    """Authenticate and compare both synthetic hops using the public engine."""
+    from handoff_monitor import verify_collected_transfers
+    from handoff_monitor.receiver_registry import ReceiverTrustRegistry
+
+    directory = root / "continuity"
+    scenario = _read(directory / "scenario.json")
+    registry = ReceiverTrustRegistry(directory / "trust.sqlite")
+    a = (root / "sender" / "sender-public.key").read_bytes()
+    b = (root / "published-receiver" / "public.key").read_bytes()
+    c = (directory / "c-public.key").read_bytes()
+    if any(len(key) != 32 for key in (a, b, c)) or len({a, b, c}) != 3:
+        raise ValueError("Invalid continuity participant keys")
+    # Synthetic pins only, not independently administered identities.
+    for participant, key_id, public in ((SENDER_ID, SENDER_KEY_ID, a),
+                                        (RECEIVER_ID, KEY_ID, b)):
+        registry.enroll_sender_key(
+            sender_id=participant, key_id=key_id, public_key=public,
+            independently_expected_sha256=hashlib.sha256(public).hexdigest())
+    for participant, key_id, public in ((RECEIVER_ID, KEY_ID, b),
+                                        ("C-CI", "K-C-CI", c)):
+        registry.enroll_key(receiver_id=participant, key_id=key_id,
+                            public_key=public)
+    sources = {}
+    for name, stage, participant, key_id in (
+            ("ab-dispatch", "sender_dispatch", SENDER_ID, SENDER_KEY_ID),
+            ("ab-arrival", "receiver_arrival", RECEIVER_ID, KEY_ID),
+            ("bc-dispatch", "sender_dispatch", RECEIVER_ID, KEY_ID),
+            ("bc-arrival", "receiver_arrival", "C-CI", "K-C-CI")):
+        sources[name] = str((directory / (name + ".json")).absolute())
+        registry.enroll_transfer_source(
+            source_id=name, location=sources[name], stage=stage,
+            participant_id=participant, key_id=key_id)
+    result = verify_collected_transfers(
+        scenario["plan"], scenario["handoffs"], sources=sources, registry=registry,
+        sender_ids_by_handoff={"HD-CONTINUITY-AB": SENDER_ID,
+                               "HD-CONTINUITY-BC": RECEIVER_ID},
+        receiver_ids_by_handoff={"HD-CONTINUITY-AB": RECEIVER_ID,
+                                 "HD-CONTINUITY-BC": "C-CI"},
+        file_evidence={
+            "HD-CONTINUITY-AB": {
+                "sender_files": {ARTIFACT_ID: root / "sender" / "observed.bin"},
+                "receiver_files": {ARTIFACT_ID: directory / "ab-payload.bin"}},
+            "HD-CONTINUITY-BC": {
+                "sender_files": {ARTIFACT_ID: directory / "ab-payload.bin"},
+                "receiver_files": {ARTIFACT_ID: directory / "bc-payload.bin"}}})
+    assert result["transfer_journey_status"] == "VERIFIED", result
+    assert result["transfer_continuity_status"] == "VERIFIED", result
+    _write(directory / "results.json", result)
+    return result
+
+
 def verifier(root):
     source = root / "sender"
     received = root / "published-receiver"
