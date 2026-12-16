@@ -264,6 +264,60 @@ def prepare_collected_verifier(root):
     return registry, sources
 
 
+def verify_collected_cases(root):
+    """Collect all synthetic case logs once and correlate each handoff."""
+    from handoff_monitor import create_authenticated_transfer_collector
+    from handoff_monitor.custody import compare_transfer_evidence
+    from handoff_monitor.transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+
+    registry, sources = prepare_collected_verifier(root)
+    source = root / "sender"
+    expected = {}
+    cases = {}
+    for name in CASES:
+        plan = _read(source / f"{name}.plan.json")
+        sent = _read(source / f"{name}.sent.json")
+        cases[name] = (plan, sent)
+        artifact = sent["artifacts"][0]
+        context = {k: sent[k] for k in (
+            "run_id", "handoff_id", "contract_id", "contract_version",
+            "from_step", "to_step")}
+        context.update(sent_event_id=sent["event_id"], artifact_id=ARTIFACT_ID,
+                       artifact_version_id=artifact["artifact_version_id"],
+                       attempt_number=sent.get("attempt_number", 1),
+                       retry_of_handoff_id=sent.get("retry_of_handoff_id"))
+        index = tuple(context[k] for k in TRANSFER_EVENT_CONTEXT_FIELDS)
+        expected[index] = {
+            "sender_dispatch": dict(context, sender_id=SENDER_ID,
+                                    content_sha256=artifact["content_sha256"],
+                                    size_bytes=artifact["size_bytes"]),
+            "receiver_arrival": dict(context, receiver_id=RECEIVER_ID),
+        }
+
+    def expected_context(context, stage):
+        index = tuple(context[k] for k in TRANSFER_EVENT_CONTEXT_FIELDS)
+        return dict(expected[index][stage])
+
+    collector = create_authenticated_transfer_collector(
+        sources, registry=registry, expected_context=expected_context)
+    collection = collector.poll()
+    for source_id, result in collection.items():
+        if result.get("normalization_errors") or result.get("invalid_indices"):
+            raise AssertionError(f"Malformed evidence in {source_id}")
+        authenticated = result.get("authentication_results", [])
+        if len(authenticated) != len(CASES) or any(
+                item["result"]["status"] != "VERIFIED_SIGNATURE"
+                for item in authenticated):
+            raise AssertionError(f"Collection authentication failed: {source_id}")
+    outcomes = {}
+    for name, (plan, sent) in cases.items():
+        outcomes[name] = compare_transfer_evidence(
+            plan, sent, registry=registry, evidence_by_artifact=None,
+            expected_sender_id=SENDER_ID, expected_receiver_id=RECEIVER_ID,
+            collected=True)
+    return {"collection": collection, "outcomes": outcomes}
+
+
 def verifier(root):
     source = root / "sender"
     received = root / "published-receiver"
