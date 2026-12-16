@@ -143,6 +143,17 @@ def confirm_sender_upload(root, artifact_id, artifact_digest):
     _write(output / "dispatch.json", records)
     _write(output / "upload.json", {"artifact_id": artifact_id,
                                     "artifact_digest": artifact_digest})
+    # Publish only the sender's public verification material.
+    public_key = (source / "sender-public.key").read_bytes()
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    if public_key != key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw):
+        raise ValueError("Sender public key differs from signing key")
+    (output / "sender-public.key").write_bytes(public_key)
+    if sorted(p.name for p in output.iterdir()) != [
+            "dispatch.json", "sender-public.key", "upload.json"]:
+        raise ValueError("Unexpected file in public sender evidence package")
+    if any(p.is_symlink() or not p.is_file() for p in output.iterdir()):
+        raise ValueError("Invalid public sender evidence file")
     print("A: successful CI upload recorded with signed dispatch observations")
 
 
