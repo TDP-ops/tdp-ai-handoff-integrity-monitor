@@ -322,6 +322,17 @@ def verify_collected_cases(root):
         "VERIFIED", "MATCHING_COLLECTED_TRANSFER_OBSERVATIONS"), artifact
     assert artifact["checks"]["dispatch"]["status"] == "VERIFIED", artifact
     assert artifact["checks"]["arrival"]["status"] == "VERIFIED", artifact
+    for name in ("modified", "truncated"):
+        outcome = outcomes[name]
+        artifact = outcome["artifacts"][ARTIFACT_ID]
+        assert outcome["status"] == "ALERT", (name, outcome)
+        assert (artifact["status"], artifact["code"]) == (
+            "ALERT", "TRANSFER_BYTES_MISMATCH"), (name, artifact)
+        dispatch = artifact["checks"]["dispatch"]
+        arrival = artifact["checks"]["arrival"]
+        assert dispatch["status"] == "VERIFIED", (name, dispatch)
+        assert arrival["authentication_status"] == "VERIFIED_SIGNATURE", (name, arrival)
+        assert arrival["reason"] == "arrival_bytes_mismatch", (name, arrival)
     return {"collection": collection, "outcomes": outcomes}
 
 
