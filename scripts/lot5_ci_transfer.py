@@ -229,6 +229,41 @@ def prepare_receiver_arrivals(root):
         raise ValueError("Unexpected file in public arrival evidence package")
 
 
+def prepare_collected_verifier(root):
+    """Enroll synthetic CI keys and verifier-selected log locations.
+
+    Pins derived from the published keys exercise the mechanism only;
+    they do not establish independently administered participant identities.
+    """
+    from handoff_monitor.receiver_registry import ReceiverTrustRegistry
+
+    own = root / "verifier"
+    own.mkdir(parents=True, exist_ok=True)
+    sender_public = (root / "published-sender" / "sender-public.key").read_bytes()
+    receiver_public = (root / "published-receiver" / "public.key").read_bytes()
+    if len(sender_public) != 32 or len(receiver_public) != 32:
+        raise ValueError("Invalid synthetic public key")
+    if sender_public == receiver_public:
+        raise ValueError("Sender and receiver must use distinct keys")
+    registry = ReceiverTrustRegistry(own / "collected-trust.sqlite")
+    registry.enroll_sender_key(
+        sender_id=SENDER_ID, key_id=SENDER_KEY_ID, public_key=sender_public,
+        independently_expected_sha256=hashlib.sha256(sender_public).hexdigest())
+    registry.enroll_key(receiver_id=RECEIVER_ID, key_id=KEY_ID,
+                        public_key=receiver_public)
+    sources = {
+        "CI-DISPATCH": str((root / "published-sender" / "dispatch.json").absolute()),
+        "CI-ARRIVAL": str((root / "published-arrivals" / "arrival.json").absolute()),
+    }
+    registry.enroll_transfer_source(
+        source_id="CI-DISPATCH", location=sources["CI-DISPATCH"],
+        stage="sender_dispatch", participant_id=SENDER_ID, key_id=SENDER_KEY_ID)
+    registry.enroll_transfer_source(
+        source_id="CI-ARRIVAL", location=sources["CI-ARRIVAL"],
+        stage="receiver_arrival", participant_id=RECEIVER_ID, key_id=KEY_ID)
+    return registry, sources
+
+
 def verifier(root):
     source = root / "sender"
     received = root / "published-receiver"
