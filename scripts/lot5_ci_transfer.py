@@ -315,6 +315,13 @@ def verify_collected_cases(root):
             plan, sent, registry=registry, evidence_by_artifact=None,
             expected_sender_id=SENDER_ID, expected_receiver_id=RECEIVER_ID,
             collected=True)
+    received = outcomes["received"]
+    artifact = received["artifacts"][ARTIFACT_ID]
+    assert received["status"] == "VERIFIED", received
+    assert (artifact["status"], artifact["code"]) == (
+        "VERIFIED", "MATCHING_COLLECTED_TRANSFER_OBSERVATIONS"), artifact
+    assert artifact["checks"]["dispatch"]["status"] == "VERIFIED", artifact
+    assert artifact["checks"]["arrival"]["status"] == "VERIFIED", artifact
     return {"collection": collection, "outcomes": outcomes}
 
 
