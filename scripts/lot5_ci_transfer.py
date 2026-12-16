@@ -407,6 +407,48 @@ def prepare_continuity_dispatch(root):
     _write(root / "continuity" / "ab-dispatch.json", [result["dispatch"]])
 
 
+def prepare_continuity_relay(root):
+    """Observe B's synthetic arrival and dispatch the same bytes to C."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from handoff_monitor.receiver_adapter import observe_arrival
+    from handoff_monitor.sender_adapter import observe_dispatch
+    from handoff_monitor.receiver_evidence import MAX_BYTES
+
+    directory = root / "continuity"
+    scenario = _read(directory / "scenario.json")
+    first, second = [hop["sent"] for hop in scenario["handoffs"]]
+    key = Ed25519PrivateKey.from_private_bytes(
+        (root / "receiver" / "private.key").read_bytes())
+    incoming = directory / "ab-payload.bin"
+
+    def receive(handoff_id, artifact_id):
+        if handoff_id != first["handoff_id"] or artifact_id != ARTIFACT_ID:
+            raise ValueError("Unexpected relay context")
+        with incoming.open("rb") as stream:
+            return stream.read(MAX_BYTES + 1)
+
+    arrival = observe_arrival(
+        plan=scenario["plan"], sent=first, artifact_id=ARTIFACT_ID,
+        receiver_id=RECEIVER_ID, key_id=KEY_ID, private_key=key,
+        receive=receive)
+    assert arrival["body"]["code"] == "ARRIVAL_OBSERVED", arrival
+    _write(directory / "ab-arrival.json", [arrival])
+
+    def dispatch(data, destination):
+        if destination != "C":
+            return False
+        with (directory / "bc-payload.bin").open("xb") as stream:
+            stream.write(data)
+        return True
+
+    result = observe_dispatch(
+        plan=scenario["plan"], sent=second, artifact_id=ARTIFACT_ID,
+        file_path=incoming, sender_id=RECEIVER_ID, key_id=KEY_ID,
+        private_key=key, dispatch=dispatch)
+    assert result["dispatch"]["body"]["code"] == "TRANSPORT_ACCEPTED", result
+    _write(directory / "bc-dispatch.json", [result["dispatch"]])
+
+
 def verifier(root):
     source = root / "sender"
     received = root / "published-receiver"
