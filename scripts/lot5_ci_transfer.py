@@ -195,6 +195,40 @@ def receiver(root):
     print("B: only public key and signed outcomes prepared for transfer")
 
 
+def prepare_receiver_arrivals(root):
+    """Sign synthetic receiver observations after download and case preparation."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from handoff_monitor.receiver_adapter import observe_arrival
+    from handoff_monitor.receiver_evidence import MAX_BYTES
+
+    source = root / "sender"
+    local = root / "receiver"
+    public = root / "published-arrivals"
+    public.mkdir(parents=True, exist_ok=True)
+    key = Ed25519PrivateKey.from_private_bytes((local / "private.key").read_bytes())
+    records = []
+    for name in CASES:
+        plan = _read(source / f"{name}.plan.json")
+        sent = _read(source / f"{name}.sent.json")
+        observed = local / f"{name}.bin"
+
+        def receive(handoff_id, artifact_id):
+            if handoff_id != sent["handoff_id"] or artifact_id != ARTIFACT_ID:
+                raise ValueError("Unexpected arrival context")
+            if not observed.is_file():
+                return None
+            with observed.open("rb") as stream:
+                return stream.read(MAX_BYTES + 1)
+
+        records.append(observe_arrival(
+            plan=plan, sent=sent, artifact_id=ARTIFACT_ID,
+            receiver_id=RECEIVER_ID, key_id=KEY_ID, private_key=key,
+            receive=receive))
+    _write(public / "arrival.json", records)
+    if sorted(p.name for p in public.iterdir()) != ["arrival.json"]:
+        raise ValueError("Unexpected file in public arrival evidence package")
+
+
 def verifier(root):
     source = root / "sender"
     received = root / "published-receiver"
