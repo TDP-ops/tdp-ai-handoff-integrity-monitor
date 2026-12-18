@@ -562,6 +562,56 @@ def prepare_parallel_scenario(root):
     _write(root / "parallel" / "scenario.json", {"plan": plan, "handoffs": hops})
 
 
+def prepare_parallel_evidence(root):
+    """Produce signed observations for each local synthetic DAG edge."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from handoff_monitor.sender_adapter import observe_dispatch
+    from handoff_monitor.receiver_adapter import observe_arrival
+    from handoff_monitor.receiver_evidence import MAX_BYTES
+
+    directory = root / "parallel"
+    scenario = _read(directory / "scenario.json")
+    keys = {node: Ed25519PrivateKey.generate() for node in scenario["plan"]["steps"]}
+    for node, key in keys.items():
+        (directory / f"{node}-public.key").write_bytes(
+            key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
+    inputs = {"A": root / "sender" / "observed.bin"}
+    for hop in scenario["handoffs"]:
+        sent = hop["sent"]
+        start, end = sent["from_step"], sent["to_step"]
+        edge = start + end
+        target = directory / f"{edge}-payload.bin"
+
+        def dispatch(data, destination):
+            if destination != end:
+                return False
+            with target.open("xb") as stream:
+                stream.write(data)
+            return True
+
+        def receive(handoff_id, artifact_id):
+            if handoff_id != sent["handoff_id"] or artifact_id != ARTIFACT_ID:
+                raise ValueError("Unexpected parallel arrival context")
+            with target.open("rb") as stream:
+                return stream.read(MAX_BYTES + 1)
+
+        report = observe_dispatch(
+            plan=scenario["plan"], sent=sent, artifact_id=ARTIFACT_ID,
+            file_path=inputs[start], sender_id=start + "-DAG-CI",
+            key_id="K-" + start + "-DAG-CI", private_key=keys[start],
+            dispatch=dispatch)
+        assert report["dispatch"]["body"]["code"] == "TRANSPORT_ACCEPTED", report
+        arrival = observe_arrival(
+            plan=scenario["plan"], sent=sent, artifact_id=ARTIFACT_ID,
+            receiver_id=end + "-DAG-CI", key_id="K-" + end + "-DAG-CI",
+            private_key=keys[end], receive=receive)
+        assert arrival["body"]["code"] == "ARRIVAL_OBSERVED", arrival
+        _write(directory / f"{edge}-dispatch.json", [report["dispatch"]])
+        _write(directory / f"{edge}-arrival.json", [arrival])
+        inputs[end] = target
+
+
 def verifier(root):
     source = root / "sender"
     received = root / "published-receiver"
