@@ -743,11 +743,23 @@ def verifier(root):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("sender", "prepare-sender-evidence", "confirm-sender-upload", "receiver", "prepare-receiver-arrivals", "verifier", "verify-collected"))
+    parser.add_argument("stage", choices=("sender", "prepare-sender-evidence", "confirm-sender-upload", "receiver", "prepare-receiver-arrivals", "verifier", "verify-collected", "verify-continuity", "verify-parallel"))
     parser.add_argument("--root", type=Path, default=Path("lot5-transfer"))
     parser.add_argument("--upload-artifact-id")
     parser.add_argument("--upload-artifact-digest")
     args = parser.parse_args()
+    if args.stage == "verify-continuity":
+        prepare_continuity_scenario(args.root)
+        prepare_continuity_dispatch(args.root)
+        prepare_continuity_relay(args.root)
+        prepare_continuity_destination(args.root)
+        verify_continuity_scenario(args.root)
+        return
+    if args.stage == "verify-parallel":
+        prepare_parallel_scenario(args.root)
+        prepare_parallel_evidence(args.root)
+        verify_parallel_scenario(args.root)
+        return
     if args.stage == "verify-collected":
         result = verify_collected_cases(args.root)
         _write(args.root / "verifier" / "collected-results.json", result)
