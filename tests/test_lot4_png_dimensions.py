@@ -35,7 +35,7 @@ def make_png(width, height):
             + _chunk(b"IDAT", zlib.compress(pixels)) + _chunk(b"IEND", b""))
 
 
-def run_png_case(name):
+def prepare_png_case(name, td):
     if name not in (case[0] for case in PNG_CASES):
         raise ValueError("Unknown PNG case: " + name)
     plan, sent, received = (
@@ -61,16 +61,21 @@ def run_png_case(name):
             ]
         }
         artifact["content_sha256"] = hashlib.sha256(raw).hexdigest()
+    sender = Path(td) / "sender.png"
+    receiver = Path(td) / "receiver.png"
+    sender.write_bytes(raw)
+    receiver.write_bytes(raw)
+    receiver_files = {} if name == "png_receiver_unavailable" else {
+        "ART-001": receiver}
+    return plan, sent, received, {"ART-001": sender}, receiver_files
+
+
+def run_png_case(name):
     with tempfile.TemporaryDirectory() as td:
-        sender = Path(td) / "sender.png"
-        receiver = Path(td) / "receiver.png"
-        sender.write_bytes(raw)
-        receiver.write_bytes(raw)
-        receiver_files = {} if name == "png_receiver_unavailable" else {
-            "ART-001": receiver}
+        plan, sent, received, sender_files, receiver_files = prepare_png_case(name, td)
         return compare_handoff_validated(
             plan, sent, received,
-            sender_files={"ART-001": sender}, receiver_files=receiver_files)
+            sender_files=sender_files, receiver_files=receiver_files)
 
 
 class ImageDimensionsTests(unittest.TestCase):
