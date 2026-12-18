@@ -612,6 +612,53 @@ def prepare_parallel_evidence(root):
         inputs[end] = target
 
 
+def verify_parallel_scenario(root):
+    """Verify all signed edges and fork/join continuity of the synthetic DAG."""
+    from handoff_monitor import verify_collected_transfers
+    from handoff_monitor.receiver_registry import ReceiverTrustRegistry
+
+    directory = root / "parallel"
+    scenario = _read(directory / "scenario.json")
+    registry = ReceiverTrustRegistry(directory / "trust.sqlite")
+    keys = {node: (directory / f"{node}-public.key").read_bytes()
+            for node in scenario["plan"]["steps"]}
+    if any(len(key) != 32 for key in keys.values()) or len(set(keys.values())) != len(keys):
+        raise ValueError("Invalid synthetic DAG participant keys")
+    # Synthetic enrollment exercises signature verification, not external identity.
+    for node, public in keys.items():
+        participant, key_id = node + "-DAG-CI", "K-" + node + "-DAG-CI"
+        registry.enroll_sender_key(sender_id=participant, key_id=key_id,
+            public_key=public, independently_expected_sha256=hashlib.sha256(public).hexdigest())
+        registry.enroll_key(receiver_id=participant, key_id=key_id, public_key=public)
+    sources, senders, receivers, evidence = {}, {}, {}, {}
+    inputs = {"A": root / "sender" / "observed.bin"}
+    for hop in scenario["handoffs"]:
+        sent = hop["sent"]
+        start, end = sent["from_step"], sent["to_step"]
+        edge, hid = start + end, sent["handoff_id"]
+        senders[hid], receivers[hid] = start + "-DAG-CI", end + "-DAG-CI"
+        for suffix, stage, node in (("dispatch", "sender_dispatch", start),
+                                    ("arrival", "receiver_arrival", end)):
+            name = edge + "-" + suffix
+            sources[name] = str((directory / (name + ".json")).absolute())
+            registry.enroll_transfer_source(source_id=name, location=sources[name],
+                stage=stage, participant_id=node + "-DAG-CI", key_id="K-" + node + "-DAG-CI")
+        target = directory / f"{edge}-payload.bin"
+        evidence[hid] = {"sender_files": {ARTIFACT_ID: inputs[start]},
+                         "receiver_files": {ARTIFACT_ID: target}}
+        inputs[end] = target
+    result = verify_collected_transfers(
+        scenario["plan"], scenario["handoffs"], sources=sources, registry=registry,
+        sender_ids_by_handoff=senders, receiver_ids_by_handoff=receivers,
+        file_evidence=evidence)
+    assert result["transfer_journey_status"] == "VERIFIED", result
+    assert result["transfer_continuity_status"] == "VERIFIED", result
+    assert len(result["transfer_edge_results"]) == 4, result
+    assert len(result["transfer_continuity_results"]) == 2, result
+    _write(directory / "results.json", result)
+    return result
+
+
 def verifier(root):
     source = root / "sender"
     received = root / "published-receiver"
