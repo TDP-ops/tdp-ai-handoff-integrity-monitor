@@ -22,11 +22,32 @@ jobs:
           persist-credentials: false
       - name: Generate synthetic sender data and independent expectations
         run: python3 scripts/lot5_ci_transfer.py sender
+      - name: Prepare sender signing adapter
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install 'jsonschema==4.23.0'
+          .venv/bin/python -m pip install -r requirements-receiver-evidence.txt
+      - name: Prepare sender manifests
+        run: PYTHONPATH=. .venv/bin/python scripts/lot5_ci_transfer.py prepare-sender-evidence
       - name: Transfer A package to next hosted runner
+        id: sender_upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: lot5-sender-evidence
           path: lot5-transfer/sender/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Record successful sender upload
+        env:
+          UPLOAD_ID: ${{ steps.sender_upload.outputs.artifact-id }}
+          UPLOAD_DIGEST: ${{ steps.sender_upload.outputs.artifact-digest }}
+        run: PYTHONPATH=. .venv/bin/python scripts/lot5_ci_transfer.py confirm-sender-upload --upload-artifact-id "$UPLOAD_ID" --upload-artifact-digest "$UPLOAD_DIGEST"
+      - name: Publish signed dispatch observations only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lot5-dispatch-observations
+          path: lot5-transfer/published-sender/
           if-no-files-found: error
           retention-days: 1
 
@@ -74,6 +95,16 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Sign collected arrival observations
+        run: PYTHONPATH=. .venv/bin/python scripts/lot5_ci_transfer.py prepare-receiver-arrivals
+      - name: Publish signed arrival observations only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lot5-arrival-observations
+          path: lot5-transfer/published-arrivals/
+          if-no-files-found: error
+          retention-days: 1
+
   verifier:
     name: V - verify receiver evidence independently of B process
     needs: [sender, receiver]
@@ -94,6 +125,16 @@ jobs:
         with:
           name: lot5-signed-receiver-outcomes
           path: lot5-transfer/published-receiver/
+      - name: Obtain signed dispatch observations
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: lot5-dispatch-observations
+          path: lot5-transfer/published-sender/
+      - name: Obtain signed arrival observations
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: lot5-arrival-observations
+          path: lot5-transfer/published-arrivals/
       - name: Prepare signature verifier
         run: |
           python3 -m venv .venv
@@ -123,3 +164,32 @@ jobs:
           echo "SIGSTORE: verified B workflow identity and four exact report digests; tampering rejected"
       - name: Verify received bytes, missing/changed data, forged evidence and replay
         run: PYTHONPATH=. .venv/bin/python scripts/lot5_ci_transfer.py verifier
+
+      - name: Verify collected transfer cases
+        run: PYTHONPATH=. .venv/bin/python scripts/lot5_ci_transfer.py verify-collected
+
+  synthetic-journeys:
+    name: Local synthetic continuity and DAG validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Read pinned repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Prepare signing and verification dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install 'jsonschema==4.23.0'
+          .venv/bin/python -m pip install -r requirements-receiver-evidence.txt
+      - name: Prepare isolated synthetic participants
+        run: |
+          export PYTHONPATH=.
+          .venv/bin/python scripts/lot5_ci_transfer.py sender
+          .venv/bin/python scripts/lot5_ci_transfer.py prepare-sender-evidence
+          .venv/bin/python scripts/lot5_ci_transfer.py receiver
+      - name: Verify signed linear and diamond journeys
+        run: |
+          export PYTHONPATH=.
+          .venv/bin/python scripts/lot5_ci_transfer.py verify-continuity
+          .venv/bin/python scripts/lot5_ci_transfer.py verify-parallel
