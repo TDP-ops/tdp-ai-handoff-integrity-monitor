@@ -9,7 +9,7 @@ class CollectedJourneyVerdictTests(unittest.TestCase):
     def evaluate(self, edges, statuses, *, local="PASS", base="UNKNOWN",
                  collected=True, explicit=None):
         hops = [{"sent": {"handoff_id": hid, "from_step": sender,
-                          "to_step": receiver}, "received": {}}
+                          "to_step": receiver}, "received": {"handoff_id": hid}}
                 for hid, sender, receiver in edges]
         senders = {hid: sender for hid, sender, _ in edges}
         receivers = {hid: receiver for hid, _, receiver in edges}
@@ -26,7 +26,7 @@ class CollectedJourneyVerdictTests(unittest.TestCase):
                    "handoff_monitor.custody.compare_transfer_evidence",
                    side_effect=transfer) as compare:
             result = compare_journey_complete_validated(
-                {}, hops, collected_transfer=collected,
+                {"journey_mode": "dag"}, hops, collected_transfer=collected,
                 transfer_evidence_by_handoff=explicit,
                 sender_ids_by_handoff=senders, receiver_ids_by_handoff=receivers)
             return result, compare.call_args_list
