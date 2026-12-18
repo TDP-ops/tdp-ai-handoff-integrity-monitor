@@ -19,6 +19,20 @@ from test_group4_unknown_reconciliation import bytes_for
 from test_lot4_structural_abstentions import load
 from test_lot4_xlsx_sheets import build_xlsx
 from test_lot4_pdf_pages import make_pdf
+from test_lot4_adversarial_baseline import prepare_baseline_case
+
+
+RECEPTION_BASE_CASES = ("missing_receiver_bytes", "receiver_not_checked")
+
+
+def prepare_reception_base_case(name, folder):
+    """Reuse historical inputs without assuming receipt evidence."""
+    if name not in RECEPTION_BASE_CASES:
+        raise ValueError("Unknown base reception case: " + name)
+    plan = load("run-plan.json")
+    sent, received, sender_paths, receiver_paths = prepare_baseline_case(
+        name, folder, load("pass-sent.json"), load("pass-received.json"))
+    return plan, sent, received, sender_paths, receiver_paths
 
 # Exact historical case IDs. Each input is reconstructed from its original
 # synthetic case builder; no customer bytes, model output, or remote custody.
