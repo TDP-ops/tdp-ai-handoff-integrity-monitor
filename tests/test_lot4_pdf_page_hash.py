@@ -56,7 +56,7 @@ def make_pdf_stream(contents, *, pages=2, filtered=False):
     return bytes(raw)
 
 
-def run_pdf_hash_case(name):
+def prepare_pdf_hash_case(name, folder):
     if name not in (row[0] for row in PDF_HASH_CASES):
         raise ValueError("Unknown page-stream case: " + name)
     clean_content = [b"0 0 m 1 1 l S", b"10 10 m 20 20 l S"]
@@ -86,16 +86,21 @@ def run_pdf_hash_case(name):
             }],
         }
         artifact["content_sha256"] = hashlib.sha256(raw).hexdigest()
+    sender = Path(folder) / "sender.pdf"
+    receiver = Path(folder) / "receiver.pdf"
+    sender.write_bytes(raw)
+    receiver.write_bytes(raw)
+    receiver_files = {} if name == "pdf_stream_receiver_missing" else {
+        "ART-001": receiver}
+    return plan, sent, received, {"ART-001": sender}, receiver_files
+
+
+def run_pdf_hash_case(name):
     with tempfile.TemporaryDirectory() as folder:
-        sender = Path(folder) / "sender.pdf"
-        receiver = Path(folder) / "receiver.pdf"
-        sender.write_bytes(raw)
-        receiver.write_bytes(raw)
-        receiver_files = {} if name == "pdf_stream_receiver_missing" else {
-            "ART-001": receiver}
+        plan, sent, received, sender_files, receiver_files = prepare_pdf_hash_case(name, folder)
         return compare_handoff_validated(
             plan, sent, received,
-            sender_files={"ART-001": sender}, receiver_files=receiver_files)
+            sender_files=sender_files, receiver_files=receiver_files)
 
 
 class PdfPageFingerprintTests(unittest.TestCase):
