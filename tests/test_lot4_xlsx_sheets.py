@@ -65,7 +65,7 @@ def build_xlsx(sheet_name="Data", *, missing_part=False):
     return stream.getvalue()
 
 
-def run_xlsx_case(name):
+def prepare_xlsx_case(name, directory):
     if name not in (case[0] for case in XLSX_CASES):
         raise ValueError("Unknown XLSX case: " + name)
     plan, sent, received = (
@@ -84,16 +84,21 @@ def run_xlsx_case(name):
                 {"check_type": "xlsx_required_sheets", "sheet_names": ["Data"]}],
         }
         artifact["content_sha256"] = hashlib.sha256(raw).hexdigest()
+    sender = Path(directory) / "sender.xlsx"
+    receiver = Path(directory) / "receiver.xlsx"
+    sender.write_bytes(raw)
+    receiver.write_bytes(raw)
+    receiver_files = {} if name == "xlsx_receiver_unavailable" else {
+        "ART-001": receiver}
+    return plan, sent, received, {"ART-001": sender}, receiver_files
+
+
+def run_xlsx_case(name):
     with tempfile.TemporaryDirectory() as directory:
-        sender = Path(directory) / "sender.xlsx"
-        receiver = Path(directory) / "receiver.xlsx"
-        sender.write_bytes(raw)
-        receiver.write_bytes(raw)
-        receiver_files = {} if name == "xlsx_receiver_unavailable" else {
-            "ART-001": receiver}
+        plan, sent, received, sender_files, receiver_files = prepare_xlsx_case(name, directory)
         return compare_handoff_validated(
             plan, sent, received,
-            sender_files={"ART-001": sender}, receiver_files=receiver_files)
+            sender_files=sender_files, receiver_files=receiver_files)
 
 
 class XlsxSheetTests(unittest.TestCase):
