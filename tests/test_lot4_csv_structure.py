@@ -20,7 +20,7 @@ CSV_CASES = (
 )
 
 
-def run_csv_case(name):
+def prepare_csv_case(name, td):
     if name not in (x[0] for x in CSV_CASES):
         raise ValueError("Unknown CSV case: " + name)
     plan, sent, received = (load("run-plan.json"),
@@ -43,18 +43,23 @@ def run_csv_case(name):
         "csv_invalid_utf8": b"record_id,\xff\n",
         "csv_receiver_missing": b"record_id,amount\n1,25\n",
     }[name]
+    original = Path(td) / "source.csv"
+    receiver = Path(td) / "receiver.csv"
+    original.write_bytes(content)
+    receiver.write_bytes(content)
+    sha = hashlib.sha256(content).hexdigest()
+    for event in (sent, received):
+        event["artifacts"][0]["content_sha256"] = sha
+    receiver_files = {} if name == "csv_receiver_missing" else {"ART-001": receiver}
+    return plan, sent, received, {"ART-001": original}, receiver_files
+
+
+def run_csv_case(name):
     with tempfile.TemporaryDirectory() as td:
-        original = Path(td) / "source.csv"
-        receiver = Path(td) / "receiver.csv"
-        original.write_bytes(content)
-        receiver.write_bytes(content)
-        sha = hashlib.sha256(content).hexdigest()
-        for event in (sent, received):
-            event["artifacts"][0]["content_sha256"] = sha
-        receiver_files = {} if name == "csv_receiver_missing" else {"ART-001": receiver}
+        plan, sent, received, sender_files, receiver_files = prepare_csv_case(name, td)
         return compare_handoff_validated(
             plan, sent, received,
-            sender_files={"ART-001": original}, receiver_files=receiver_files)
+            sender_files=sender_files, receiver_files=receiver_files)
 
 
 class CsvRequiredColumnsTests(unittest.TestCase):
