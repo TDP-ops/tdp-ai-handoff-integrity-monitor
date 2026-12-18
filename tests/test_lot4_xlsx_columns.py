@@ -54,7 +54,7 @@ def build_header_workbook(name):
     return result.getvalue()
 
 
-def run_xlsx_column_case(name):
+def prepare_xlsx_column_case(name, folder):
     if name not in (case[0] for case in COLUMN_CASES):
         raise ValueError("Unknown XLSX header test: " + name)
     plan, sent, received = (
@@ -72,16 +72,21 @@ def run_xlsx_column_case(name):
             }],
         }
         artifact["content_sha256"] = hashlib.sha256(content).hexdigest()
+    sender = Path(folder) / "source.xlsx"
+    receiver = Path(folder) / "receiver.xlsx"
+    sender.write_bytes(content)
+    receiver.write_bytes(content)
+    receiver_files = {} if name == "xlsx_receiver_columns_unavailable" else {
+        "ART-001": receiver}
+    return plan, sent, received, {"ART-001": sender}, receiver_files
+
+
+def run_xlsx_column_case(name):
     with tempfile.TemporaryDirectory() as folder:
-        sender = Path(folder) / "source.xlsx"
-        receiver = Path(folder) / "receiver.xlsx"
-        sender.write_bytes(content)
-        receiver.write_bytes(content)
-        receiver_files = {} if name == "xlsx_receiver_columns_unavailable" else {
-            "ART-001": receiver}
+        plan, sent, received, sender_files, receiver_files = prepare_xlsx_column_case(name, folder)
         return compare_handoff_validated(
             plan, sent, received,
-            sender_files={"ART-001": sender}, receiver_files=receiver_files)
+            sender_files=sender_files, receiver_files=receiver_files)
 
 
 class XlsxColumnTests(unittest.TestCase):
