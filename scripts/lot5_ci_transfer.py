@@ -67,7 +67,7 @@ def prepare_sender_evidence(root):
     private = root / "sender-private"
     private.mkdir(mode=0o700, parents=True, exist_ok=True)
     key = Ed25519PrivateKey.generate()
-    with (private / "private.key").open("xb", opener=_private_opener) as stream:
+    with open(private / "private.key", "xb", opener=_private_opener) as stream:
         stream.write(key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()))
     (output / "sender-public.key").write_bytes(
         key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
