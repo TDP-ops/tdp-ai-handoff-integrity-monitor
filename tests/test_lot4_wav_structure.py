@@ -21,7 +21,7 @@ WAV_CASES = (
 )
 
 
-def run_wav_case(name):
+def prepare_wav_case(name, td):
     if name not in (entry[0] for entry in WAV_CASES):
         raise ValueError("Unknown WAV scenario: " + name)
     plan, sent, received = (
@@ -38,26 +38,31 @@ def run_wav_case(name):
         }
     rate = 8000 if name == "wav_insufficient_sample_rate" else 16000
     frames = rate // 2 if name == "wav_insufficient_duration" else rate
+    sender = Path(td) / "sender.wav"
+    receiver = Path(td) / "receiver.wav"
+    with wave.open(str(sender), "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(rate)
+        output.writeframes(b"\x00\x00" * frames)
+    raw = sender.read_bytes()
+    if name == "wav_truncated_samples":
+        raw = raw[:-100]
+        sender.write_bytes(raw)
+    receiver.write_bytes(raw)
+    for event in (sent, received):
+        event["artifacts"][0]["content_sha256"] = hashlib.sha256(raw).hexdigest()
+    receiver_files = {} if name == "wav_receiver_unavailable" else {
+        "ART-001": receiver}
+    return plan, sent, received, {"ART-001": sender}, receiver_files
+
+
+def run_wav_case(name):
     with tempfile.TemporaryDirectory() as td:
-        sender = Path(td) / "sender.wav"
-        receiver = Path(td) / "receiver.wav"
-        with wave.open(str(sender), "wb") as output:
-            output.setnchannels(1)
-            output.setsampwidth(2)
-            output.setframerate(rate)
-            output.writeframes(b"\x00\x00" * frames)
-        raw = sender.read_bytes()
-        if name == "wav_truncated_samples":
-            raw = raw[:-100]
-            sender.write_bytes(raw)
-        receiver.write_bytes(raw)
-        for event in (sent, received):
-            event["artifacts"][0]["content_sha256"] = hashlib.sha256(raw).hexdigest()
-        receiver_files = {} if name == "wav_receiver_unavailable" else {
-            "ART-001": receiver}
+        plan, sent, received, sender_files, receiver_files = prepare_wav_case(name, td)
         return compare_handoff_validated(
-            plan, sent, received, sender_files={"ART-001": sender},
-            receiver_files=receiver_files)
+            plan, sent, received,
+            sender_files=sender_files, receiver_files=receiver_files)
 
 
 class WavIntegrityTests(unittest.TestCase):
