@@ -50,7 +50,7 @@ def build_docx(paragraphs, *, table=False):
     return stream.getvalue()
 
 
-def run_docx_case(name):
+def prepare_docx_case(name, directory):
     if name not in (row[0] for row in DOCX_CASES):
         raise ValueError("Unknown DOCX case: " + name)
     plan, sent, received = (
@@ -80,16 +80,21 @@ def run_docx_case(name):
             }],
         }
         artifact["content_sha256"] = hashlib.sha256(raw).hexdigest()
+    source = Path(directory) / "source.docx"
+    dest = Path(directory) / "dest.docx"
+    source.write_bytes(raw)
+    dest.write_bytes(raw)
+    evidence = {} if name == "docx_receiver_unavailable" else {
+        "ART-001": dest}
+    return plan, sent, received, {"ART-001": source}, evidence
+
+
+def run_docx_case(name):
     with tempfile.TemporaryDirectory() as directory:
-        source = Path(directory) / "source.docx"
-        dest = Path(directory) / "dest.docx"
-        source.write_bytes(raw)
-        dest.write_bytes(raw)
-        evidence = {} if name == "docx_receiver_unavailable" else {
-            "ART-001": dest}
+        plan, sent, received, sender_files, receiver_files = prepare_docx_case(name, directory)
         return compare_handoff_validated(
             plan, sent, received,
-            sender_files={"ART-001": source}, receiver_files=evidence)
+            sender_files=sender_files, receiver_files=receiver_files)
 
 
 class DocxParagraphTests(unittest.TestCase):
