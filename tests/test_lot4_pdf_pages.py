@@ -46,7 +46,7 @@ def make_pdf(pages=2, *, false_count=False):
     return bytes(raw)
 
 
-def run_pdf_case(name):
+def prepare_pdf_case(name, folder):
     if name not in (row[0] for row in PDF_CASES):
         raise ValueError("Unknown PDF scenario: " + name)
     raw = make_pdf(
@@ -65,16 +65,21 @@ def run_pdf_case(name):
                 {"check_type": "pdf_min_pages", "min_pages": 2}],
         }
         artifact["content_sha256"] = hashlib.sha256(raw).hexdigest()
+    source = Path(folder) / "sender.pdf"
+    receiver = Path(folder) / "receiver.pdf"
+    source.write_bytes(raw)
+    receiver.write_bytes(raw)
+    receiver_files = {} if name == "pdf_receiver_missing" else {
+        "ART-001": receiver}
+    return plan, sent, received, {"ART-001": source}, receiver_files
+
+
+def run_pdf_case(name):
     with tempfile.TemporaryDirectory() as folder:
-        source = Path(folder) / "sender.pdf"
-        receiver = Path(folder) / "receiver.pdf"
-        source.write_bytes(raw)
-        receiver.write_bytes(raw)
-        receiver_files = {} if name == "pdf_receiver_missing" else {
-            "ART-001": receiver}
+        plan, sent, received, sender_files, receiver_files = prepare_pdf_case(name, folder)
         return compare_handoff_validated(
             plan, sent, received,
-            sender_files={"ART-001": source}, receiver_files=receiver_files)
+            sender_files=sender_files, receiver_files=receiver_files)
 
 
 class PdfPageTests(unittest.TestCase):
