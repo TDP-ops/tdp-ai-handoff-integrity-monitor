@@ -30,6 +30,35 @@ CASES = (
 )
 
 
+def prepare_baseline_case(scenario, folder, sent, received):
+    """Build historical synthetic inputs in a caller-owned directory."""
+    sent = copy.deepcopy(sent)
+    received = copy.deepcopy(received)
+    original = Path(folder) / "original.bin"
+    receiver_file = Path(folder) / "receiver.bin"
+    payload = {
+        "equal_empty_bytes": b"",
+        "equal_binary_bytes": bytes(range(256)) * 3,
+        "equal_multichunk_bytes": b"lot4" * 210000,
+    }.get(scenario, b"lot4 synthetic artifact version one")
+    original.write_bytes(payload)
+    receiver_file.write_bytes(
+        b"lot4 synthetic artifact version TWO"
+        if scenario == "changed_receiver_bytes"
+        else original.read_bytes()
+    )
+    sent["artifacts"][0]["content_sha256"] = hashlib.sha256(
+        original.read_bytes()).hexdigest()
+    received["artifacts"][0]["content_sha256"] = hashlib.sha256(
+        receiver_file.read_bytes()).hexdigest()
+    if scenario == "receiver_not_checked":
+        received["artifacts"][0]["observation"]["access"] = "not_checked"
+    receiver_paths = {} if scenario == "missing_receiver_bytes" else {
+        "ART-001": receiver_file
+    }
+    return sent, received, {"ART-001": original}, receiver_paths
+
+
 class AdversarialBaselineTests(unittest.TestCase):
     def setUp(self):
         self.plan = load("run-plan.json")
@@ -37,35 +66,12 @@ class AdversarialBaselineTests(unittest.TestCase):
         self.received = load("pass-received.json")
 
     def run_case(self, scenario):
-        sent = copy.deepcopy(self.sent)
-        received = copy.deepcopy(self.received)
         with tempfile.TemporaryDirectory() as folder:
-            original = Path(folder) / "original.bin"
-            receiver_file = Path(folder) / "receiver.bin"
-            payload = {
-                "equal_empty_bytes": b"",
-                "equal_binary_bytes": bytes(range(256)) * 3,
-                "equal_multichunk_bytes": b"lot4" * 210000,
-            }.get(scenario, b"lot4 synthetic artifact version one")
-            original.write_bytes(payload)
-            receiver_file.write_bytes(
-                b"lot4 synthetic artifact version TWO"
-                if scenario == "changed_receiver_bytes"
-                else original.read_bytes()
-            )
-            sent["artifacts"][0]["content_sha256"] = hashlib.sha256(
-                original.read_bytes()).hexdigest()
-            received["artifacts"][0]["content_sha256"] = hashlib.sha256(
-                receiver_file.read_bytes()).hexdigest()
-            if scenario == "receiver_not_checked":
-                received["artifacts"][0]["observation"]["access"] = "not_checked"
-            receiver_paths = {} if scenario == "missing_receiver_bytes" else {
-                "ART-001": receiver_file
-            }
+            sent, received, sender_paths, receiver_paths = prepare_baseline_case(
+                scenario, folder, self.sent, self.received)
             return compare_handoff_validated(
                 self.plan, sent, received,
-                sender_files={"ART-001": original},
-                receiver_files=receiver_paths,
+                sender_files=sender_paths, receiver_files=receiver_paths,
             )
 
     def test_adversarial_matrix_expected_verdicts(self):
