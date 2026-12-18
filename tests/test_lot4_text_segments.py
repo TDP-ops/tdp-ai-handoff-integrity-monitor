@@ -19,7 +19,7 @@ TEXT_CASES = (
 )
 
 
-def run_text_case(name):
+def prepare_text_case(name, folder):
     if name not in (case[0] for case in TEXT_CASES):
         raise ValueError("Unknown text case " + name)
     raw = b"begin\nprotected middle\nend\n"
@@ -44,15 +44,20 @@ def run_text_case(name):
         artifact["kind"] = "text"
         artifact["checks"] = {"exact_bytes": True, "required_structure": [check]}
         artifact["content_sha256"] = hashlib.sha256(raw).hexdigest()
+    sender = Path(folder) / "sender.txt"
+    receiver = Path(folder) / "receiver.txt"
+    sender.write_bytes(raw)
+    receiver.write_bytes(raw)
+    paths = {} if name == "text_receiver_unavailable" else {"ART-001": receiver}
+    return plan, sent, received, {"ART-001": sender}, paths
+
+
+def run_text_case(name):
     with tempfile.TemporaryDirectory() as folder:
-        sender = Path(folder) / "sender.txt"
-        receiver = Path(folder) / "receiver.txt"
-        sender.write_bytes(raw)
-        receiver.write_bytes(raw)
-        paths = {} if name == "text_receiver_unavailable" else {"ART-001": receiver}
+        plan, sent, received, sender_files, receiver_files = prepare_text_case(name, folder)
         return compare_handoff_validated(
             plan, sent, received,
-            sender_files={"ART-001": sender}, receiver_files=paths)
+            sender_files=sender_files, receiver_files=receiver_files)
 
 
 class TextSegmentTests(unittest.TestCase):
