@@ -22,7 +22,7 @@ JSON_CASES = (
 )
 
 
-def run_json_case(name):
+def prepare_json_case(name, td):
     if name not in (entry[0] for entry in JSON_CASES):
         raise ValueError("Unknown JSON case: " + name)
     plan, sent, received = (
@@ -48,16 +48,21 @@ def run_json_case(name):
             ],
         }
         artifact["content_sha256"] = hashlib.sha256(content).hexdigest()
+    sender = Path(td) / "sender.json"
+    receiver = Path(td) / "receiver.json"
+    sender.write_bytes(content)
+    receiver.write_bytes(content)
+    receiver_files = {} if name == "json_receiver_missing" else {
+        "ART-001": receiver}
+    return plan, sent, received, {"ART-001": sender}, receiver_files
+
+
+def run_json_case(name):
     with tempfile.TemporaryDirectory() as td:
-        sender = Path(td) / "sender.json"
-        receiver = Path(td) / "receiver.json"
-        sender.write_bytes(content)
-        receiver.write_bytes(content)
-        receiver_files = {} if name == "json_receiver_missing" else {
-            "ART-001": receiver}
+        plan, sent, received, sender_files, receiver_files = prepare_json_case(name, td)
         return compare_handoff_validated(
             plan, sent, received,
-            sender_files={"ART-001": sender}, receiver_files=receiver_files)
+            sender_files=sender_files, receiver_files=receiver_files)
 
 
 class JsonPointerTests(unittest.TestCase):
