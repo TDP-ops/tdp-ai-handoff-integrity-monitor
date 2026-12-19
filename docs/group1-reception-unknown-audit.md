@@ -51,3 +51,57 @@ Attentes fixées avant exécution du rejeu authentifié, indépendamment des ver
 | valid_two_hop_no_remote_custody | PASS | Deux transferts authentifiés et continuité des octets au relais B |
 
 PASS est une cible conditionnelle du scénario synthétique enrichi, pas une prédiction du résultat actuel. Une signature valide seule ne suffit pas : vérifier les mesures réelles, les exigences du contrat et les preuves nécessaires à chaque contrôle. Une preuve absente ou insuffisante doit rester UNKNOWN; une violation démontrée doit produire ALERT. Si le rejeu ne fournit pas la preuve requise, enregistrer cette lacune sans forcer le verdict ni changer rétroactivement l'attendu. Les signatures locales ne prouvent pas une indépendance opérationnelle distante. Ne pas modifier les 13 conversions déjà établies ni le corpus historique de 155 cas. Aucun nouveau compteur UNKNOWN ne sera publié avant validation.
+
+## Résultats intermédiaires du rejeu authentifié — 19 décembre 2026
+
+Référence immuable : [commit 3303b86](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/commit/3303b86cd13bee261d1e4109644bb9726829194f), [CI nº 679](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/actions/runs/50491433123), étape 8 du job Repository hygiene. Exécution terminée avec succès.
+
+### Résultats individuels
+
+| Scénario | Historique sans preuve | Rejeu authentifié | Signatures vérifiées |
+| --- | --- | --- | --- |
+| missing_receiver_bytes | UNKNOWN | UNKNOWN | 2/2 |
+| receiver_not_checked | UNKNOWN | UNKNOWN | 2/2 |
+| csv_receiver_missing | UNKNOWN | PASS | 2/2 |
+| json_receiver_missing | UNKNOWN | PASS | 2/2 |
+| text_receiver_unavailable | UNKNOWN | PASS | 2/2 |
+| wav_receiver_unavailable | UNKNOWN | PASS | 2/2 |
+| png_receiver_unavailable | UNKNOWN | PASS | 2/2 |
+| xlsx_receiver_unavailable | UNKNOWN | PASS | 2/2 |
+| xlsx_receiver_columns_unavailable | UNKNOWN | PASS | 2/2 |
+| sqlite_receiver_missing | UNKNOWN | PASS | 2/2 |
+| docx_receiver_unavailable | UNKNOWN | UNKNOWN | 2/2 |
+| pdf_receiver_missing | UNKNOWN | PASS | 2/2 |
+| pdf_stream_receiver_missing | UNKNOWN | PASS | 2/2 |
+| valid_two_hop_no_remote_custody | UNKNOWN | UNKNOWN | 4/4 |
+
+Bilan observé : 10 PASS, 4 UNKNOWN, 0 ALERT; 30/30 résultats d'authentification au statut `VERIFIED_SIGNATURE`. Ces signatures proviennent d'un transport local synthétique avec clés de test; elles ne démontrent pas une indépendance opérationnelle distante.
+
+### Écarts à diagnostiquer
+
+| Scénario | Constat dans le rapport de rejeu |
+| --- | --- |
+| missing_receiver_bytes | MATCHING_COLLECTED_TRANSFER_OBSERVATIONS et RECEIVER_PATH_RESOLVED_BY_SIGNED_ARRIVAL à PASS, verdict global UNKNOWN |
+| receiver_not_checked | MATCHING_COLLECTED_TRANSFER_OBSERVATIONS et RECEIVER_CHECK_CONFIRMED_BY_SIGNED_ARRIVAL à PASS, verdict global UNKNOWN |
+| docx_receiver_unavailable | MATCHING_COLLECTED_TRANSFER_OBSERVATIONS, STRUCTURE_CONFIRMED_BY_SIGNED_ARRIVAL et RECEIVER_PATH_RESOLVED_BY_SIGNED_ARRIVAL à PASS, verdict global UNKNOWN |
+| valid_two_hop_no_remote_custody | Quatre signatures vérifiées, liste findings globale vide, verdict global UNKNOWN |
+
+Ces constats ne constituent pas encore un diagnostic causal. La CI vérifie actuellement l'exécution du rejeu, sans imposer les 14 verdicts conditionnels attendus. Les quatre écarts restent ouverts.
+
+### Non-régression
+
+Sur la même exécution CI : 589 tests automatisés réussis; corpus historique de 155 scénarios inchangé dans ses résultats agrégés (69 TP, 20 TN, 0 FP, 0 FN, 66 abstentions non scorées). La vérification du paquet statique a également réussi, y compris les assertions relatives aux 13 défauts de format déjà confirmés par rejeu enrichi. Aucune régression constatée sur ces contrôles; les abstentions ne sont pas comptées comme des classifications négatives.
+
+Le suivi distinct des rejeux enrichis passe provisoirement de 53 à 43 cas non résolus (66 historiques moins 13 défauts déjà confirmés et 10 nouveaux PASS). Le corpus historique reste à 66 UNKNOWN sans preuve supplémentaire. Ce décompte intermédiaire ne remplace pas les métriques publiques consolidées.
+
+### Reproduction
+
+Dans un checkout du commit de référence, avec les dépendances installées conformément à `.github/workflows/ci.yml`, exécuter :
+
+```sh
+.venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
+.venv/bin/python scripts/measure_lot4_adversarial.py
+.venv/bin/python scripts/measure_lot4_adversarial.py --authenticated-reception-replay
+```
+
+Le dernier rapport contient la section `authenticated_reception_replay`, séparée des scores historiques. Les identifiants et signatures générés avec des clés de test éphémères peuvent varier; comparer les verdicts, codes de constat et statuts d'authentification, non les signatures brutes.
