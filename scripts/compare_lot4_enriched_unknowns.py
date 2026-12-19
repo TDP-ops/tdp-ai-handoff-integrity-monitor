@@ -213,7 +213,12 @@ def replay_authenticated_journey_case(name, folder):
             transfers[(hid, aid)] = (
                 relay_path, lambda buffer: buffer[0] if buffer else None)
     config = prepare_authenticated_replay(plan, handoffs, transfers, folder)
-    return verify_collected_transfers(plan, handoffs, **config)
+    file_evidence = {
+        hid: {"sender_files": {aid: path}}
+        for (hid, aid), (path, _) in transfers.items()
+    }
+    return verify_collected_transfers(
+        plan, handoffs, **config, file_evidence=file_evidence)
 
 
 # Exact historical case IDs. Each input is reconstructed from its original
