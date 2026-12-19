@@ -181,6 +181,41 @@ def _replay_authenticated_single(prepared, folder):
                              "receiver_files": receiver_files}})
 
 
+def replay_authenticated_journey_case(name, folder):
+    """Enrich the historical two-hop topology with real synthetic PNG bytes."""
+    from handoff_monitor import verify_collected_transfers
+    from test_lot4_png_dimensions import make_png
+
+    plan, handoffs = prepare_reception_journey_case(name)
+    root = Path(folder)
+    raw = make_png(2, 2)
+    first_path = root / "journey-a.png"
+    relay_path = root / "journey-b.png"
+    first_path.write_bytes(raw)
+    transfers = {}
+    for index, hop in enumerate(handoffs):
+        for manifest in (hop["sent"], hop["received"]):
+            for artifact in manifest["artifacts"]:
+                # Canonical journey uses a placeholder hash and no bytes.
+                # Preserve topology/version/checks; replace only measurement.
+                artifact["content_sha256"] = hashlib.sha256(raw).hexdigest()
+                artifact["size_bytes"] = len(raw)
+        hid = hop["sent"]["handoff_id"]
+        aid = hop["sent"]["artifacts"][0]["artifact_id"]
+        if index == 0:
+            def receive_at_relay(buffer):
+                if not buffer:
+                    return None
+                relay_path.write_bytes(buffer[0])
+                return relay_path.read_bytes()
+            transfers[(hid, aid)] = (first_path, receive_at_relay)
+        else:
+            transfers[(hid, aid)] = (
+                relay_path, lambda buffer: buffer[0] if buffer else None)
+    config = prepare_authenticated_replay(plan, handoffs, transfers, folder)
+    return verify_collected_transfers(plan, handoffs, **config)
+
+
 # Exact historical case IDs. Each input is reconstructed from its original
 # synthetic case builder; no customer bytes, model output, or remote custody.
 CASES = {
