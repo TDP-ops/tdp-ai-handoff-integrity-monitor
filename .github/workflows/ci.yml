@@ -38,6 +38,8 @@ jobs:
         run: .venv/bin/python scripts/measure_engine_coverage.py
       - name: Measure lot 4 synthetic adversarial outcomes
         run: .venv/bin/python scripts/measure_lot4_adversarial.py
+      - name: Replay 14 historical reception UNKNOWNs with authenticated evidence
+        run: .venv/bin/python scripts/measure_lot4_adversarial.py --authenticated-reception-replay
       - name: Build static Hugging Face demo from actual synthetic outcomes
         run: |
           .venv/bin/python scripts/build_lot6_demo.py
