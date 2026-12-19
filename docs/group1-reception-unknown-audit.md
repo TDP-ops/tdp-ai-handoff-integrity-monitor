@@ -28,3 +28,26 @@ Le test `tests/test_lot5_group1_receiver_unknown_audit.py` reproduit exactement 
 4. Il reste à tester sur des frontières de sécurité réellement indépendantes avant d'affirmer une réception distante authentifiée. Une signature locale n'indique pas seule quelle étape du transport a échoué.
 
 **Mesure :** 14 scénarios historiques inventoriés; 0 conversion revendiquée dans le corpus ancien sans ajout de preuve. La diminution du compteur global de 66 nécessite une réévaluation avec preuves B injectées et une matrice de vérité terrain distincte.
+
+## Référentiel de validation du rejeu enrichi (14.1.4)
+
+Attentes fixées avant exécution du rejeu authentifié, indépendamment des verdicts du moteur. Les entrées historiques sans preuve restent inchangées et doivent rester UNKNOWN.
+
+| Scénario | Attendu avec preuve complète et valide | Contrôle indépendant |
+| --- | --- | --- |
+| missing_receiver_bytes | PASS | Octets reçus identiques, signature B valide |
+| receiver_not_checked | PASS | Nouvelle observation B authentifiée, octets identiques |
+| csv_receiver_missing | PASS | CSV valide et structure requise respectée |
+| json_receiver_missing | PASS | JSON valide et structure requise respectée |
+| text_receiver_unavailable | PASS | Segments requis présents |
+| wav_receiver_unavailable | PASS | Structure audio requise respectée |
+| png_receiver_unavailable | PASS | Dimensions requises respectées |
+| xlsx_receiver_unavailable | PASS | Feuilles requises présentes |
+| xlsx_receiver_columns_unavailable | PASS | Colonnes requises présentes |
+| sqlite_receiver_missing | PASS | Schéma requis respecté |
+| docx_receiver_unavailable | PASS | Paragraphes requis présents |
+| pdf_receiver_missing | PASS | Pages requises présentes |
+| pdf_stream_receiver_missing | PASS | Empreintes de pages conformes |
+| valid_two_hop_no_remote_custody | PASS | Deux transferts authentifiés et continuité des octets au relais B |
+
+PASS est une cible conditionnelle du scénario synthétique enrichi, pas une prédiction du résultat actuel. Une signature valide seule ne suffit pas : vérifier les mesures réelles, les exigences du contrat et les preuves nécessaires à chaque contrôle. Une preuve absente ou insuffisante doit rester UNKNOWN; une violation démontrée doit produire ALERT. Si le rejeu ne fournit pas la preuve requise, enregistrer cette lacune sans forcer le verdict ni changer rétroactivement l'attendu. Les signatures locales ne prouvent pas une indépendance opérationnelle distante. Ne pas modifier les 13 conversions déjà établies ni le corpus historique de 155 cas. Aucun nouveau compteur UNKNOWN ne sera publié avant validation.
