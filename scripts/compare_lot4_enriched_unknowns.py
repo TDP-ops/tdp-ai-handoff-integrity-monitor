@@ -20,6 +20,17 @@ from test_lot4_structural_abstentions import load
 from test_lot4_xlsx_sheets import build_xlsx
 from test_lot4_pdf_pages import make_pdf
 from test_lot4_adversarial_baseline import prepare_baseline_case
+from test_lot4_csv_structure import prepare_csv_case
+from test_lot4_json_structure import prepare_json_case
+from test_lot4_text_segments import prepare_text_case
+from test_lot4_wav_structure import prepare_wav_case
+from test_lot4_png_dimensions import prepare_png_case
+from test_lot4_xlsx_sheets import prepare_xlsx_case
+from test_lot4_xlsx_columns import prepare_xlsx_column_case
+from test_lot4_sqlite_schema import prepare_sqlite_case
+from test_lot4_docx_paragraphs import prepare_docx_case
+from test_lot4_pdf_pages import prepare_pdf_case
+from test_lot4_pdf_page_hash import prepare_pdf_hash_case
 
 
 RECEPTION_BASE_CASES = ("missing_receiver_bytes", "receiver_not_checked")
@@ -33,6 +44,28 @@ def prepare_reception_base_case(name, folder):
     sent, received, sender_paths, receiver_paths = prepare_baseline_case(
         name, folder, load("pass-sent.json"), load("pass-received.json"))
     return plan, sent, received, sender_paths, receiver_paths
+
+RECEPTION_FORMAT_BUILDERS = {
+    "csv_receiver_missing": prepare_csv_case,
+    "json_receiver_missing": prepare_json_case,
+    "text_receiver_unavailable": prepare_text_case,
+    "wav_receiver_unavailable": prepare_wav_case,
+    "png_receiver_unavailable": prepare_png_case,
+    "xlsx_receiver_unavailable": prepare_xlsx_case,
+    "xlsx_receiver_columns_unavailable": prepare_xlsx_column_case,
+    "sqlite_receiver_missing": prepare_sqlite_case,
+    "docx_receiver_unavailable": prepare_docx_case,
+    "pdf_receiver_missing": prepare_pdf_case,
+    "pdf_stream_receiver_missing": prepare_pdf_hash_case,
+}
+
+
+def prepare_reception_format_case(name, folder):
+    """Reuse the original typed scenario without inventing receiver evidence."""
+    if name not in RECEPTION_FORMAT_BUILDERS:
+        raise ValueError("Unknown format reception case: " + name)
+    return RECEPTION_FORMAT_BUILDERS[name](name, folder)
+
 
 # Exact historical case IDs. Each input is reconstructed from its original
 # synthetic case builder; no customer bytes, model output, or remote custody.
