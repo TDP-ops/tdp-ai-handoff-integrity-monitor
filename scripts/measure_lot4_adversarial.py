@@ -219,6 +219,10 @@ def reception_replay_report(rows):
             raise AssertionError("Missing historical UNKNOWN: " + name)
         with tempfile.TemporaryDirectory() as folder:
             result = replay(name, folder)
+        if result["verdict"] != "PASS":
+            raise AssertionError(
+                f"{name}: expected PASS with complete authenticated reception "
+                f"evidence, got {result['verdict']}")
         results.append({"case": name, "before": prior["verdict"],
                         "after": result["verdict"],
                         "findings": result.get("findings", []),
