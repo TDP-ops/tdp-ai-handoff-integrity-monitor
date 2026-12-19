@@ -298,7 +298,8 @@ def verify_event_policy_authorization(
 def authorize_action_before_execution(
         plan, handoff, action, grant, *,
         trusted_issuer_keys, issuer_policy_scope,
-        revoked_policy_refs=None, revoked_issuer_keys=None):
+        revoked_policy_refs=None, revoked_issuer_keys=None,
+        expected_agent_id=None):
     """Deterministic pre-execution gate: ALLOW or BLOCK, never global PASS.
 
     The grant can be issued automatically by a separately authorized policy
@@ -352,5 +353,27 @@ def authorize_action_before_execution(
         issuer_policy_scope=issuer_policy_scope,
         expected=expected, revoked_policy_refs=revoked_policy_refs,
         revoked_issuer_keys=revoked_issuer_keys)
+    if outcome["status"] == "VERIFIED_POLICY_GRANT" and "instruction" in outcome:
+        signed = outcome["instruction"]
+        # The agent identity must be supplied by the trusted execution
+        # boundary, not inferred from the action's self-declared identity.
+        if not isinstance(expected_agent_id, str) or not IDENTITY.fullmatch(expected_agent_id):
+            return {"decision": "BLOCK", "status": "UNKNOWN",
+                    "code": "EXECUTION_AGENT_IDENTITY_UNVERIFIED"}
+        if signed["agent_id"] != expected_agent_id:
+            return {"decision": "BLOCK", "status": "ALERT",
+                    "code": "SIGNED_INSTRUCTION_AGENT_MISMATCH"}
+        proposed = action.get("instruction")
+        if not _valid_instruction(proposed):
+            return {"decision": "BLOCK", "status": "ALERT",
+                    "code": "INVALID_EXECUTION_INSTRUCTION"}
+        # Canonical JSON comparison also distinguishes booleans from integers.
+        if json.dumps(proposed, sort_keys=True, separators=(",", ":")) != json.dumps(
+                signed, sort_keys=True, separators=(",", ":")):
+            return {"decision": "BLOCK", "status": "ALERT",
+                    "code": "SIGNED_EXECUTION_INSTRUCTION_MISMATCH"}
+        if signed["parameters"].get("transform_id") != action.get("transform_id"):
+            return {"decision": "BLOCK", "status": "ALERT",
+                    "code": "SIGNED_TRANSFORM_IDENTIFIER_MISMATCH"}
     return dict(outcome, decision=(
         "ALLOW" if outcome["status"] == "VERIFIED_POLICY_GRANT" else "BLOCK"))
