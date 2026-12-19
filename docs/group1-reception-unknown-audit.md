@@ -105,3 +105,26 @@ Dans un checkout du commit de référence, avec les dépendances installées con
 ```
 
 Le dernier rapport contient la section `authenticated_reception_replay`, séparée des scores historiques. Les identifiants et signatures générés avec des clés de test éphémères peuvent varier; comparer les verdicts, codes de constat et statuts d'authentification, non les signatures brutes.
+
+
+## Cartographie actualisée — 14.3.1
+
+Référence : [CI nº 684](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/actions/runs/50495219622), commit `b1f8f26f75199def84b51ad34d092f2abd567d2c`. Les assertions des 14 verdicts attendus sont actives et la CI est verte.
+
+| Groupe de scénarios | UNKNOWN historiques | PASS après rejeu enrichi | Restant à traiter dans ce groupe |
+| --- | ---: | ---: | ---: |
+| Observation de base | 2 | 2 | 0 |
+| Contrôles typés | 11 | 11 | 0 |
+| Chaîne multi-agents | 1 | 1 | 0 |
+| Total groupe 1 | 14 | 14 | 0 |
+
+Les 14 identifiants du référentiel 14.1.4 ont tous retourné PASS dans cette exécution, sans UNKNOWN ni ALERT. Les résultats intermédiaires ci-dessus sont conservés comme historique et ne représentent plus l'état courant du rejeu.
+
+| Suivi des 66 abstentions historiques | Nombre |
+| --- | ---: |
+| Défauts de format déjà confirmés par rejeu enrichi | 13 |
+| Réceptions validées par rejeu authentifié synthétique | 14 |
+| Cas restant à traiter | 39 |
+| Total historique | 66 |
+
+Le corpus historique de 155 scénarios conserve ses 66 UNKNOWN sans preuve supplémentaire. Le compteur de 39 concerne exclusivement le suivi des cas restant à traiter après les deux campagnes de rejeu; il ne constitue ni un nouveau score du corpus historique ni une mesure de performance en production. Les 14 PASS sont conditionnés aux preuves du transport local synthétique, et non à une réception distante indépendante.
