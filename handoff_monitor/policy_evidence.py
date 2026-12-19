@@ -57,7 +57,8 @@ def _valid_change_scope(value):
 def _valid_instruction(value):
     """Validate the signed instruction envelope without interpreting its operation."""
     if not isinstance(value, dict) or set(value) != {
-            "agent_id", "operation", "parameters", "limits"}:
+            "agent_id", "operation", "parameters", "limits",
+            "required", "permitted", "protected"}:
         return False
     if (not isinstance(value["agent_id"], str)
             or not IDENTITY.fullmatch(value["agent_id"])
@@ -78,6 +79,23 @@ def _valid_instruction(value):
         return False
     if not all(isinstance(value[k], dict) and valid_json(value[k])
                for k in ("parameters", "limits")):
+        return False
+    # Selectors are format-specific exact identifiers. No implicit wildcard
+    # or overlap between the three categories is authorized here.
+    groups = []
+    for name in ("required", "permitted", "protected"):
+        selectors = value[name]
+        if (not isinstance(selectors, list)
+                or len(selectors) > MAX_SIGNED_ITEMS
+                or not all(isinstance(v, str) and 0 < len(v) <= 256
+                           for v in selectors)
+                or selectors != sorted(set(selectors))):
+            return False
+        groups.append(set(selectors))
+    required, permitted, protected = groups
+    if (not required and not permitted
+            or required & permitted or required & protected
+            or permitted & protected):
         return False
     try:
         return len(json.dumps(value, ensure_ascii=True, allow_nan=False)) <= 1000000
