@@ -125,7 +125,7 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
                                file_evidence=None, max_bytes=32 * 1024 * 1024,
                                policy_approvals=None, trusted_issuer_keys=None,
                                issuer_policy_scope=None, revoked_policy_refs=None,
-                               revoked_issuer_keys=None):
+                               revoked_issuer_keys=None, policy_approvals_by_handoff=None):
     """Collect and verify one declared transfer or a declared journey.
 
     One invocation performs one collection cycle. Only authorized native
@@ -215,12 +215,20 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
             receiver_ids_by_handoff=receiver_ids_by_handoff,
             collected_transfer=collected)
 
-    if policy_approvals is not None and not (
-            len(handoffs) == 1 and plan.get("journey_mode", "linear") == "linear"
-            and len(plan["steps"]) == 2):
+    single = (len(handoffs) == 1 and plan.get("journey_mode", "linear") == "linear"
+              and len(plan["steps"]) == 2)
+    if (policy_approvals is not None and
+            (not single or policy_approvals_by_handoff is not None)
+            or policy_approvals_by_handoff is not None and
+            (not isinstance(policy_approvals_by_handoff, dict)
+             or set(policy_approvals_by_handoff) - set(ids)
+             or any(not isinstance(value, dict)
+                    for value in policy_approvals_by_handoff.values()))):
         return {"verdict": "ALERT", "findings": [
-            finding("POLICY_JOURNEY_NOT_SUPPORTED", "ALERT")],
+            finding("INVALID_POLICY_CONFIGURATION", "ALERT")],
             "collection_results": {}}
+    approvals = ({ids[0]: policy_approvals} if policy_approvals is not None
+                 else policy_approvals_by_handoff)
 
     baseline = compare(False)
     if baseline["verdict"] == "ALERT":
@@ -230,28 +238,44 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
         max_bytes=max_bytes)
     collection = collector.poll()
     result = compare(True)
-    if policy_approvals is not None:
+    if approvals is not None:
         from .policy_handoff import compare_handoff_with_policy_validated
-        hop = handoffs[0]
-        policy = compare_handoff_with_policy_validated(
-            plan, hop["sent"], hop["received"],
-            policy_approvals=policy_approvals,
-            trusted_issuer_keys=trusted_issuer_keys,
-            issuer_policy_scope=issuer_policy_scope,
-            revoked_policy_refs=revoked_policy_refs,
-            revoked_issuer_keys=revoked_issuer_keys)
-        result = dict(result, policy_status=policy["policy_status"],
-                      policy_results=policy["policy_results"])
-        if policy["verdict"] == "ALERT":
-            result["verdict"] = "ALERT"
-            result["findings"] = list(result.get("findings", [])) + [
-                finding("POLICY_AUTHORIZATION_FAILED", "ALERT",
-                        explanation=policy["policy_status"])]
-        elif policy["policy_status"] != "VERIFIED_POLICY_AUTHORIZATIONS":
-            if result["verdict"] != "ALERT":
-                result["verdict"] = "UNKNOWN"
-            result["findings"] = list(result.get("findings", [])) + [
-                finding("POLICY_AUTHORIZATION_UNVERIFIED", "UNKNOWN")]
+        policy_edges = {}
+        for hop in handoffs:
+            hid = hop["sent"]["handoff_id"]
+            declared = any(
+                event.get("event_type") in ("rejected", "retired", "replaced", "modified")
+                for manifest in (hop["sent"], hop["received"])
+                for event in manifest.get("lifecycle_events", []))
+            supplied = approvals.get(hid, {})
+            if not declared and not supplied:
+                policy_edges[hid] = {"policy_status": "NOT_APPLICABLE",
+                                     "policy_results": {}}
+                continue
+            policy = compare_handoff_with_policy_validated(
+                plan, hop["sent"], hop["received"],
+                policy_approvals=supplied,
+                trusted_issuer_keys=trusted_issuer_keys,
+                issuer_policy_scope=issuer_policy_scope,
+                revoked_policy_refs=revoked_policy_refs,
+                revoked_issuer_keys=revoked_issuer_keys)
+            policy_edges[hid] = {"policy_status": policy["policy_status"],
+                                 "policy_results": policy["policy_results"]}
+            if policy["verdict"] == "ALERT":
+                result["verdict"] = "ALERT"
+                issue = finding("POLICY_AUTHORIZATION_FAILED", "ALERT",
+                                explanation=policy["policy_status"])
+            elif policy["policy_status"] != "VERIFIED_POLICY_AUTHORIZATIONS":
+                if result["verdict"] != "ALERT":
+                    result["verdict"] = "UNKNOWN"
+                issue = finding("POLICY_AUTHORIZATION_UNVERIFIED", "UNKNOWN")
+            else:
+                continue
+            issue["handoff_id"] = hid
+            result["findings"] = list(result.get("findings", [])) + [issue]
+        result["policy_edge_results"] = policy_edges
+        if single:
+            result.update(policy_edges[ids[0]])
     # Surface authentication failures instead of silently losing them when
     # a rejected candidate is not retained by the registry.
     failures = [finding("COLLECTED_EVENT_AUTHENTICATION_FAILED", "ALERT",
