@@ -45,6 +45,16 @@ def prepare_reception_base_case(name, folder):
     plan = load("run-plan.json")
     sent, received, sender_paths, receiver_paths = prepare_baseline_case(
         name, folder, load("pass-sent.json"), load("pass-received.json"))
+    # The historical byte-only fixture declares an image but contains
+    # arbitrary bytes. Use a valid synthetic PNG only in the enriched replay.
+    from test_lot4_png_dimensions import make_png
+    raw = make_png(2, 2)
+    for path in (*sender_paths.values(), *receiver_paths.values()):
+        path.write_bytes(raw)
+    for manifest in (sent, received):
+        for artifact in manifest["artifacts"]:
+            artifact["content_sha256"] = hashlib.sha256(raw).hexdigest()
+            artifact["size_bytes"] = len(raw)
     return plan, sent, received, sender_paths, receiver_paths
 
 RECEPTION_FORMAT_BUILDERS = {
