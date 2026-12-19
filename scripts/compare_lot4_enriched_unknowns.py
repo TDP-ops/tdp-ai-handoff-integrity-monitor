@@ -31,6 +31,7 @@ from test_lot4_sqlite_schema import prepare_sqlite_case
 from test_lot4_docx_paragraphs import prepare_docx_case
 from test_lot4_pdf_pages import prepare_pdf_case
 from test_lot4_pdf_page_hash import prepare_pdf_hash_case
+from test_lot4_adversarial_journey import two_hop_baseline
 
 
 RECEPTION_BASE_CASES = ("missing_receiver_bytes", "receiver_not_checked")
@@ -65,6 +66,16 @@ def prepare_reception_format_case(name, folder):
     if name not in RECEPTION_FORMAT_BUILDERS:
         raise ValueError("Unknown format reception case: " + name)
     return RECEPTION_FORMAT_BUILDERS[name](name, folder)
+
+
+RECEPTION_JOURNEY_CASE = "valid_two_hop_no_remote_custody"
+
+
+def prepare_reception_journey_case(name):
+    """Reuse the original two-hop journey without inventing custody evidence."""
+    if name != RECEPTION_JOURNEY_CASE:
+        raise ValueError("Unknown journey reception case: " + name)
+    return two_hop_baseline()
 
 
 # Exact historical case IDs. Each input is reconstructed from its original
