@@ -148,11 +148,23 @@ def prepare_authenticated_replay(plan, handoffs, transfers, folder):
 
 
 def replay_authenticated_base_case(name, folder):
+    """Replay one of the two historical base reception cases."""
+    return _replay_authenticated_single(
+        prepare_reception_base_case(name, folder), folder)
+
+
+def replay_authenticated_format_case(name, folder):
+    """Replay one of the eleven original typed reception cases."""
+    return _replay_authenticated_single(
+        prepare_reception_format_case(name, folder), folder)
+
+
+def _replay_authenticated_single(prepared, folder):
     """Replay a historical base case with independently observed local arrival."""
     from handoff_monitor import verify_collected_transfers
 
     plan, sent, received, sender_files, receiver_files = (
-        prepare_reception_base_case(name, folder))
+        prepared)
     # The historical builder updates hashes but not declared sizes. Enrich
     # the measurement from the original fixture, not from signed log claims.
     for manifest in (sent, received):
