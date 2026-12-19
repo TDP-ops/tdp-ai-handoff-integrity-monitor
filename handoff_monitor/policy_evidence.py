@@ -54,6 +54,37 @@ def _valid_change_scope(value):
     return identities == sorted(set(identities))
 
 
+def _valid_instruction(value):
+    """Validate the signed instruction envelope without interpreting its operation."""
+    if not isinstance(value, dict) or set(value) != {
+            "agent_id", "operation", "parameters", "limits"}:
+        return False
+    if (not isinstance(value["agent_id"], str)
+            or not IDENTITY.fullmatch(value["agent_id"])
+            or value["operation"] not in ("add", "remove", "replace", "transform")):
+        return False
+    def valid_json(item, depth=0):
+        if depth > 12:
+            return False
+        if item is None or isinstance(item, (bool, int, str)):
+            return not isinstance(item, str) or len(item) <= 50000
+        if isinstance(item, list):
+            return len(item) <= MAX_SIGNED_ITEMS and all(
+                valid_json(v, depth + 1) for v in item)
+        if isinstance(item, dict):
+            return len(item) <= MAX_SIGNED_ITEMS and all(
+                isinstance(k, str) and 0 < len(k) <= 256
+                and valid_json(v, depth + 1) for k, v in item.items())
+        return False
+    if not all(isinstance(value[k], dict) and valid_json(value[k])
+               for k in ("parameters", "limits")):
+        return False
+    try:
+        return len(json.dumps(value, ensure_ascii=True, allow_nan=False)) <= 1000000
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
 def _payload(body):
     if not isinstance(body, dict):
         raise ValueError("Policy grant body invalid")
@@ -68,6 +99,12 @@ def _payload(body):
                 or not _valid_change_scope(body["change_scope"])):
             raise ValueError("Invalid signed change scope")
         domain = b"TDP-POLICY-GRANT-V2\x00"
+    elif version == "tdp-policy-grant-v3":
+        if (set(body) != FIELDS | {"instruction"}
+                or body.get("event_type") != "modified"
+                or not _valid_instruction(body["instruction"])):
+            raise ValueError("Invalid signed instruction")
+        domain = b"TDP-POLICY-GRANT-V3\x00"
     else:
         raise ValueError("Unsupported policy grant version")
     for name in FIELDS - {"version", "event_type"}:
@@ -84,7 +121,7 @@ def _payload(body):
 def sign_policy_grant(*, private_key, issuer_id, key_id, policy_ref,
                       run_id, handoff_id, contract_id, contract_version,
                       step_id, artifact_id, event_type, event_id,
-                      change_scope=None):
+                      change_scope=None, instruction=None):
     """Run only within the authorized policy issuer's trust domain."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     if not isinstance(private_key, Ed25519PrivateKey):
@@ -100,6 +137,11 @@ def sign_policy_grant(*, private_key, issuer_id, key_id, policy_ref,
     if change_scope is not None:
         body["version"] = "tdp-policy-grant-v2"
         body["change_scope"] = change_scope
+    if instruction is not None:
+        if change_scope is not None:
+            raise ValueError("Instruction and legacy change scope are mutually exclusive")
+        body["version"] = "tdp-policy-grant-v3"
+        body["instruction"] = instruction
     signature = private_key.sign(_payload(body))
     return {"body": body, "signature": base64.b64encode(signature).decode("ascii")}
 
@@ -171,7 +213,8 @@ def verify_policy_grant(grant, *, trusted_issuer_keys, issuer_policy_scope,
             "policy_ref": body["policy_ref"],
             "event_type": body["event_type"],
             "artifact_id": body["artifact_id"],
-            "change_scope": body.get("change_scope")}
+            "change_scope": body.get("change_scope"),
+            **({"instruction": body["instruction"]} if "instruction" in body else {})}
 
 
 def verify_event_policy_authorization(
