@@ -6,6 +6,7 @@ It does not claim to replay a real remote transfer, or to evaluate all 66
 UNKNOWNs with new evidence. The 155-row historical data remains untouched.
 """
 import hashlib
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -76,6 +77,74 @@ def prepare_reception_journey_case(name):
     if name != RECEPTION_JOURNEY_CASE:
         raise ValueError("Unknown journey reception case: " + name)
     return two_hop_baseline()
+
+
+def prepare_authenticated_replay(plan, handoffs, transfers, folder):
+    """Prepare real signed logs for a synthetic local transport replay.
+
+    Each transfer maps (handoff_id, artifact_id) to (sender path, receiver
+    callback). The callback observes the synthetic transport buffer, not a
+    fabricated signed verdict. Keys and trust policy are test-only.
+    """
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from handoff_monitor import ObservedSender, ObservedReceiver
+    from handoff_monitor.receiver_registry import ReceiverTrustRegistry
+
+    root = Path(folder).resolve()
+    registry = ReceiverTrustRegistry(root / "replay-trust.sqlite")
+    sources = {}
+    sender_ids = {}
+    receiver_ids = {}
+    for index, hop in enumerate(handoffs):
+        sent = hop["sent"]
+        hid = sent["handoff_id"]
+        sender_id, receiver_id = sent["from_step"], sent["to_step"]
+        sender_ids[hid], receiver_ids[hid] = sender_id, receiver_id
+        for stage, participant in (("sender_dispatch", sender_id),
+                                   ("receiver_arrival", receiver_id)):
+            key = Ed25519PrivateKey.generate()
+            public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+            pin = hashlib.sha256(public).hexdigest()
+            source_id = f"replay-{index}-{stage}"
+            key_id = source_id
+            path = root / (source_id + ".jsonl")
+            if stage == "sender_dispatch":
+                registry.enroll_sender_key(sender_id=participant, key_id=key_id,
+                    public_key=public, independently_expected_sha256=pin)
+                sender_key, sender_key_id, sender_log = key, key_id, path
+            else:
+                registry.enroll_pinned_key(receiver_id=participant, key_id=key_id,
+                    public_key=public, independently_expected_sha256=pin)
+                receiver_key, receiver_key_id, receiver_log = key, key_id, path
+            registry.enroll_transfer_source(source_id=source_id, location=path,
+                stage=stage, participant_id=participant, key_id=key_id)
+            sources[source_id] = path
+        with sender_log.open("x", encoding="utf-8") as dispatch_log, \
+                receiver_log.open("x", encoding="utf-8") as arrival_log:
+            for artifact in sent["artifacts"]:
+                aid = artifact["artifact_id"]
+                source, receive = transfers[(hid, aid)]
+                buffer = []
+
+                def send(data, context):
+                    buffer.append(data)
+                    return True
+
+                sender = ObservedSender(send=send, sender_id=sender_id,
+                    key_id=sender_key_id, private_key=sender_key)
+                receiver = ObservedReceiver(
+                    receive=lambda context: receive(tuple(buffer)),
+                    receiver_id=receiver_id, key_id=receiver_key_id,
+                    private_key=receiver_key)
+                dispatch = sender.send(plan=plan, sent=sent, artifact_id=aid,
+                                       file_path=source)
+                _, arrival = receiver.receive(plan=plan, sent=sent, artifact_id=aid)
+                dispatch_log.write(json.dumps(dispatch["dispatch"]) + "\n")
+                arrival_log.write(json.dumps(arrival) + "\n")
+    return dict(sources=sources, registry=registry,
+                sender_ids_by_handoff=sender_ids,
+                receiver_ids_by_handoff=receiver_ids)
 
 
 # Exact historical case IDs. Each input is reconstructed from its original
