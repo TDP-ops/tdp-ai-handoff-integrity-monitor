@@ -147,6 +147,28 @@ def prepare_authenticated_replay(plan, handoffs, transfers, folder):
                 receiver_ids_by_handoff=receiver_ids)
 
 
+def replay_authenticated_base_case(name, folder):
+    """Replay a historical base case with independently observed local arrival."""
+    from handoff_monitor import verify_collected_transfers
+
+    plan, sent, received, sender_files, receiver_files = (
+        prepare_reception_base_case(name, folder))
+    # The historical builder updates hashes but not declared sizes. Enrich
+    # the measurement from the original fixture, not from signed log claims.
+    for manifest in (sent, received):
+        for artifact in manifest["artifacts"]:
+            artifact["size_bytes"] = sender_files[artifact["artifact_id"]].stat().st_size
+    handoffs = [{"sent": sent, "received": received}]
+    hid = sent["handoff_id"]
+    transfers = {(hid, aid): (path, lambda buffer: buffer[0] if buffer else None)
+                 for aid, path in sender_files.items()}
+    config = prepare_authenticated_replay(plan, handoffs, transfers, folder)
+    return verify_collected_transfers(
+        plan, handoffs, **config,
+        file_evidence={hid: {"sender_files": sender_files,
+                             "receiver_files": receiver_files}})
+
+
 # Exact historical case IDs. Each input is reconstructed from its original
 # synthetic case builder; no customer bytes, model output, or remote custody.
 CASES = {
