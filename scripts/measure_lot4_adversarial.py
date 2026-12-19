@@ -52,7 +52,7 @@ BASE_CASES = (
 )
 
 
-def run():
+def run(*, include_reception_replay=False):
     rows = []
     runner = AdversarialBaselineTests()
     runner.setUp()
@@ -188,12 +188,44 @@ def run():
                      "verdict": run_retry_case(name)["verdict"]})
 
     report = score_rows(rows)
+    if include_reception_replay:
+        report["authenticated_reception_replay"] = reception_replay_report(rows)
     print(json.dumps(report, indent=2, sort_keys=True))
     expected = {"TP": 69, "FP": 0, "FN": 0, "TN": 20,
                 "unknown_violation": 0, "unknown_clean": 0,
                 "abstentions_unscored": 66}
     assert report["counts"] == expected, report["counts"]
     return 0
+
+
+def reception_replay_report(rows):
+    """Separate opt-in evidence overlay; do not rewrite historical scores."""
+    import tempfile
+    from compare_lot4_enriched_unknowns import (
+        RECEPTION_BASE_CASES, RECEPTION_FORMAT_BUILDERS, RECEPTION_JOURNEY_CASE,
+        replay_authenticated_base_case, replay_authenticated_format_case,
+        replay_authenticated_journey_case)
+
+    historical = {row["case"]: row for row in rows}
+    cases = [(name, replay_authenticated_base_case) for name in RECEPTION_BASE_CASES]
+    cases += [(name, replay_authenticated_format_case) for name in RECEPTION_FORMAT_BUILDERS]
+    cases.append((RECEPTION_JOURNEY_CASE, replay_authenticated_journey_case))
+    if len(cases) != 14 or len({name for name, _ in cases}) != 14:
+        raise AssertionError("Expected exactly 14 reception cases")
+    results = []
+    for name, replay in cases:
+        prior = historical.get(name)
+        if prior is None or prior["verdict"] != "UNKNOWN":
+            raise AssertionError("Missing historical UNKNOWN: " + name)
+        with tempfile.TemporaryDirectory() as folder:
+            result = replay(name, folder)
+        results.append({"case": name, "before": prior["verdict"],
+                        "after": result["verdict"],
+                        "findings": result.get("findings", []),
+                        "collection_results": result.get("collection_results", {})})
+    return {"scope": "synthetic_authenticated_local_reception",
+            "cases": results,
+            "historical_scores_unchanged": True}
 
 
 def score_rows(rows):
@@ -255,4 +287,8 @@ def score_rows(rows):
 
 
 if __name__ == "__main__":
-    raise SystemExit(run())
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--authenticated-reception-replay", action="store_true")
+    args = parser.parse_args()
+    raise SystemExit(run(include_reception_replay=args.authenticated_reception_replay))
