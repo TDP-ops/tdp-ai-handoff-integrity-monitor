@@ -529,8 +529,14 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
             if (merged["verdict"] == "UNKNOWN" and transfer["status"] == "VERIFIED"
                     and not any(f.get("verdict") in ("UNKNOWN", "ALERT")
                                 for f in merged["findings"])
-                    and not any(merged.get(k) == "UNKNOWN" for k in (
-                        "format_status", "pdf_status", "docx_ordered_status",
-                        "formula_status", "formula_header_status"))):
+                    and not any(merged.get(status_key) == "UNKNOWN"
+                                and (results_key != "format_results"
+                                     or merged.get(results_key))
+                                for results_key, status_key in (
+                                    ("format_results", "format_status"),
+                                    ("pdf_results", "pdf_status"),
+                                    ("docx_ordered_results", "docx_ordered_status"),
+                                    ("formula_results", "formula_status"),
+                                    ("formula_header_results", "formula_header_status")))):
                 merged["verdict"] = "PASS"
     return merged
