@@ -128,3 +128,18 @@ Les 14 identifiants du référentiel 14.1.4 ont tous retourné PASS dans cette e
 | Total historique | 66 |
 
 Le corpus historique de 155 scénarios conserve ses 66 UNKNOWN sans preuve supplémentaire. Le compteur de 39 concerne exclusivement le suivi des cas restant à traiter après les deux campagnes de rejeu; il ne constitue ni un nouveau score du corpus historique ni une mesure de performance en production. Les 14 PASS sont conditionnés aux preuves du transport local synthétique, et non à une réception distante indépendante.
+
+
+## Documentation technique finale — 14.3.2
+
+Le rejeu enrichi utilise les interfaces publiques `ObservedSender`, `ObservedReceiver` et `verify_collected_transfers`. Les observations de départ et d'arrivée sont produites à partir des octets effectivement transmis dans un tampon local, signées avec des clés Ed25519 de test et collectées depuis des journaux JSONL associés au registre de confiance. Les preuves sont rapprochées des manifestes et des fichiers émetteurs. Pour A → B → C, les octets reçus au relais servent au second envoi.
+
+Corrections validées :
+- [186e82a](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/commit/186e82a24e0bbd42a32a1189325858bacadb1fe7) : consolidation du verdict en présence de contrôles génériques non applicables; le DOCX passe.
+- [4ce014b](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/commit/4ce014bb90d7b1db6fb9df39e1f9209703100c55) : transmission des chemins émetteurs au vérificateur du rejeu multi-agents.
+- [7aa3c70](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/commit/7aa3c70661fa5d6cd44c05702fd4c75c07ce0fa3) : PNG synthétiques valides dans les deux rejeux de base, avec empreintes et tailles recalculées; les fixtures historiques restent inchangées.
+- [b1f8f26](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/commit/b1f8f26f75199def84b51ad34d092f2abd567d2c) : assertions automatiques des 14 verdicts PASS attendus dans le rejeu enrichi.
+
+La commande de reproduction ci-dessus avec `--authenticated-reception-replay` échoue désormais si un des 14 verdicts diffère de PASS. La CI nº 684 confirme 589 tests réussis, 14 PASS enrichis, les 13 défauts de format précédemment confirmés et les résultats agrégés historiques inchangés. Le verdict reste calculé par le moteur; les assertions ne le remplacent pas.
+
+Limites : validation synthétique locale, sans démonstration d'indépendance des environnements distants ni estimation de performance en production. Les preuves insuffisantes et les violations restent soumises aux contrôles du moteur. Le suivi des 39 autres abstentions relève du chantier suivant. La clôture documentaire reste conditionnée à la CI du commit final.
