@@ -238,7 +238,8 @@ def verify_policy_grant(grant, *, trusted_issuer_keys, issuer_policy_scope,
 def verify_event_policy_authorization(
         plan, manifest, event, grant, *,
         trusted_issuer_keys, issuer_policy_scope, seen_grant_ids=None,
-        revoked_policy_refs=None, revoked_issuer_keys=None):
+        revoked_policy_refs=None, revoked_issuer_keys=None,
+        expected_agent_id=None):
     """Bind signed policy grant to an actual declared handoff lifecycle event.
 
     This is a policy-specific verified outcome, not global handoff PASS.
@@ -286,12 +287,21 @@ def verify_event_policy_authorization(
     }
     if any(not isinstance(value, str) or not value for value in expected.values()):
         return {"status": "ALERT", "code": "INVALID_POLICY_CONTEXT"}
-    return verify_policy_grant(
+    outcome = verify_policy_grant(
         grant, trusted_issuer_keys=trusted_issuer_keys,
         issuer_policy_scope=issuer_policy_scope,
         expected=expected, seen_grant_ids=seen_grant_ids,
         revoked_policy_refs=revoked_policy_refs,
         revoked_issuer_keys=revoked_issuer_keys)
+    if outcome["status"] == "VERIFIED_POLICY_GRANT" and "instruction" in outcome:
+        signed = outcome["instruction"]
+        if not isinstance(expected_agent_id, str) or not IDENTITY.fullmatch(expected_agent_id):
+            return {"status": "UNKNOWN", "code": "EXECUTION_AGENT_IDENTITY_UNVERIFIED"}
+        if signed["agent_id"] != expected_agent_id:
+            return {"status": "ALERT", "code": "SIGNED_INSTRUCTION_AGENT_MISMATCH"}
+        if signed["parameters"].get("transform_id") != event.get("transform_id"):
+            return {"status": "ALERT", "code": "SIGNED_TRANSFORM_IDENTIFIER_MISMATCH"}
+    return outcome
 
 
 
