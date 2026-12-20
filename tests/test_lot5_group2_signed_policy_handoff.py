@@ -160,5 +160,63 @@ class SignedInstructionTests(unittest.TestCase):
                       change_scope={"type": "removed_items", "items": ["X"]})
 
 
+    def execution_context(self):
+        handoff = dict(run_id="RUN", handoff_id="H", contract_id="C",
+                       contract_version="1", from_step="A", to_step="B",
+                       manifest_role="received")
+        plan = dict(run_id="RUN", contracts=[dict(
+            contract_id="C", version="1", from_step="A", to_step="B",
+            allowed_lifecycle_events=["modified"],
+            allowed_transforms=["REMOVE", "OTHER"])])
+        action = {k: self.expected[k] for k in
+                  ("policy_ref", "step_id", "artifact_id", "event_type", "event_id")}
+        action.update(transform_id="REMOVE", instruction=copy.deepcopy(self.instruction))
+        handoff["lifecycle_events"] = [action]
+        trust = dict(trusted_issuer_keys={
+            ("ISSUER", "KEY"): self.private.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw)},
+            issuer_policy_scope={"ISSUER": {"POLICY"}},
+            revoked_policy_refs=set(), revoked_issuer_keys=set())
+        return plan, handoff, action, trust
+
+    def test_pre_execution_identity(self):
+        from handoff_monitor.policy_evidence import authorize_action_before_execution
+        plan, handoff, action, trust = self.execution_context()
+        grant = self.sign(instruction=self.instruction)
+        for agent, decision in (("AGENT-B", "ALLOW"), ("AGENT-A", "BLOCK"), (None, "BLOCK")):
+            with self.subTest(agent=agent):
+                result = authorize_action_before_execution(
+                    plan, handoff, action, grant, expected_agent_id=agent, **trust)
+                self.assertEqual(decision, result["decision"])
+
+    def test_pre_execution_changed_instruction(self):
+        from handoff_monitor.policy_evidence import authorize_action_before_execution
+        plan, handoff, action, trust = self.execution_context()
+        grant = self.sign(instruction=self.instruction)
+        for field, value in (("operation", "replace"), ("limits", {"max_items": True}),
+                             ("required", ["W"]), ("parameters", {"transform_id": "OTHER"})):
+            with self.subTest(field=field):
+                action["instruction"] = dict(self.instruction, **{field: value})
+                result = authorize_action_before_execution(
+                    plan, handoff, action, grant, expected_agent_id="AGENT-B", **trust)
+                self.assertEqual("BLOCK", result["decision"])
+                self.assertEqual("SIGNED_EXECUTION_INSTRUCTION_MISMATCH", result["code"])
+
+    def test_post_execution_identity_and_transform(self):
+        from handoff_monitor.policy_evidence import verify_event_policy_authorization
+        plan, handoff, action, trust = self.execution_context()
+        grant = self.sign(instruction=self.instruction)
+        for agent, transform, status in (
+                ("AGENT-B", "REMOVE", "VERIFIED_POLICY_GRANT"),
+                ("AGENT-A", "REMOVE", "ALERT"),
+                (None, "REMOVE", "UNKNOWN"),
+                ("AGENT-B", "OTHER", "ALERT")):
+            with self.subTest(agent=agent, transform=transform):
+                action["transform_id"] = transform
+                result = verify_event_policy_authorization(
+                    plan, handoff, action, grant, expected_agent_id=agent, **trust)
+                self.assertEqual(status, result["status"])
+
+
 if __name__ == "__main__":
     unittest.main()
