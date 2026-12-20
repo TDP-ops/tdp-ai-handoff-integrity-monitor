@@ -114,3 +114,29 @@ class InstructionRegistry:
                 if record["state"] == "PENDING"
                 and record["context"]["artifact_id"] == artifact_id
             ]
+
+    def verify_pending_integrity(self, *, artifact_id, before_path, after_path):
+        """Compare actual bytes while a signed instruction is pending.
+
+        Paths must be verifier-controlled observations of the same artifact.
+        This conservative whole-artifact check does not authorize any change
+        before activation. Technical read errors are not integrity verdicts.
+        """
+        from .core import digest_file
+        with self._lock:
+            pending = self.pending_protection(artifact_id=artifact_id)
+            if not pending:
+                return {"status": "NOT_APPLICABLE"}
+            try:
+                before = digest_file(before_path)
+                after = digest_file(after_path)
+            except (OSError, TypeError, ValueError) as exc:
+                return {"status": "ERROR", "code": "PENDING_INTEGRITY_READ_ERROR",
+                        "error_type": type(exc).__name__}
+            return {
+                "status": "VERIFIED" if before == after else "ALERT",
+                "code": ("PENDING_ARTIFACT_UNCHANGED" if before == after
+                         else "PREMATURE_ARTIFACT_MODIFICATION"),
+                "artifact_id": artifact_id,
+                "grant_ids": [item["grant_id"] for item in pending],
+                "before_sha256": before, "after_sha256": after}
