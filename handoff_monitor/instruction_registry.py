@@ -197,3 +197,23 @@ class InstructionRegistry:
                              else "PREMATURE_ARTIFACT_MODIFICATION"),
                     "artifact_id": artifact_id,
                     "grant_ids": [item["grant_id"] for item in pending]}
+
+    def activate(self, grant_id, *, plan, handoff, action, expected_agent_id,
+                 trusted_issuer_keys, issuer_policy_scope, revoked_policy_refs,
+                 revoked_issuer_keys):
+        """Atomically authorize and consume a pending instruction before execution."""
+        with self._lock:
+            outcome = self.authorize_pending(
+                grant_id, plan=plan, handoff=handoff, action=action,
+                expected_agent_id=expected_agent_id,
+                trusted_issuer_keys=trusted_issuer_keys,
+                issuer_policy_scope=issuer_policy_scope,
+                revoked_policy_refs=revoked_policy_refs,
+                revoked_issuer_keys=revoked_issuer_keys)
+            if outcome["decision"] != "ALLOW":
+                return outcome
+            transition = self._transition(
+                grant_id, previous="PENDING", following="EXECUTING")
+            if transition["status"] != "TRANSITIONED":
+                return dict(transition, decision="BLOCK")
+            return dict(outcome, state="EXECUTING")
