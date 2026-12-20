@@ -41,3 +41,31 @@ class InstructionRegistry:
                 "state": "PENDING", "grant": snapshot,
                 "context": deepcopy(expected)}
         return {"status": "REGISTERED", "grant_id": grant_id, "state": "PENDING"}
+
+    def get(self, grant_id):
+        """Return an isolated audit snapshot, including closed instructions."""
+        with self._lock:
+            return deepcopy(self._records.get(grant_id))
+
+    def active_for(self, *, artifact_id):
+        """Return pending or executing instructions for this run's artifact."""
+        with self._lock:
+            return [deepcopy(record) for record in self._records.values()
+                    if record["state"] in ("PENDING", "EXECUTING")
+                    and record["context"]["artifact_id"] == artifact_id]
+
+    def _transition(self, grant_id, *, previous, following):
+        """Internal atomic state transition; callers must verify evidence first."""
+        if (previous, following) not in (
+                ("PENDING", "EXECUTING"), ("EXECUTING", "CLOSED")):
+            return {"status": "ALERT", "code": "INVALID_INSTRUCTION_TRANSITION"}
+        with self._lock:
+            record = self._records.get(grant_id)
+            if record is None:
+                return {"status": "ALERT", "code": "INSTRUCTION_NOT_REGISTERED"}
+            if record["state"] != previous:
+                return {"status": "ALERT", "code": "INSTRUCTION_STATE_MISMATCH",
+                        "state": record["state"]}
+            record["state"] = following
+            return {"status": "TRANSITIONED", "grant_id": grant_id,
+                    "state": following}
