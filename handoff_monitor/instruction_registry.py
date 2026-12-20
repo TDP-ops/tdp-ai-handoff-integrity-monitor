@@ -92,3 +92,25 @@ class InstructionRegistry:
                 issuer_policy_scope=issuer_policy_scope,
                 revoked_policy_refs=revoked_policy_refs,
                 revoked_issuer_keys=revoked_issuer_keys)
+
+    def pending_protection(self, *, artifact_id):
+        """Identify signed selectors that must remain unchanged before activation.
+
+        Selectors are exact format-specific identifiers. The full artifact
+        remains subject to the existing integrity checks; this inventory
+        does not authorize changes to unlisted data.
+        """
+        with self._lock:
+            return [
+                {"grant_id": grant_id,
+                 "step_id": record["context"]["step_id"],
+                 "agent_id": record["grant"]["body"]["instruction"]["agent_id"],
+                 "selectors": sorted({
+                     selector
+                     for category in ("required", "permitted", "protected")
+                     for selector in record["grant"]["body"]["instruction"][category]
+                 })}
+                for grant_id, record in self._records.items()
+                if record["state"] == "PENDING"
+                and record["context"]["artifact_id"] == artifact_id
+            ]
