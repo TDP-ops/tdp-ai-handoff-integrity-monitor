@@ -58,3 +58,35 @@ class InstructionRegistryTests(unittest.TestCase):
             self.gid, previous="PENDING", following="EXECUTING")["status"])
         self.assertEqual("ALERT", self.registry._transition(
             self.gid, previous="CLOSED", following="PENDING")["status"])
+
+    def test_pending_protection_inventory(self):
+        self.registry.register(self.grant, **self.trust)
+        self.assertEqual([{"grant_id": self.gid, "step_id": "B",
+                           "agent_id": "B", "selectors": ["X", "Y"]}],
+                         self.registry.pending_protection(artifact_id="X"))
+        self.assertEqual([], self.registry.pending_protection(artifact_id="OTHER"))
+
+    def test_pending_integrity_observes_actual_bytes(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        self.registry.register(self.grant, **self.trust)
+        with TemporaryDirectory() as folder:
+            before = Path(folder) / "before.txt"
+            after = Path(folder) / "after.txt"
+            before.write_bytes(b"original")
+            after.write_bytes(b"original")
+            def check():
+                return self.registry.verify_pending_integrity(
+                    artifact_id="X", before_path=before, after_path=after)
+            self.assertEqual("VERIFIED", check()["status"])
+            after.write_bytes(b"modified")
+            self.assertEqual("PREMATURE_ARTIFACT_MODIFICATION", check()["code"])
+            self.assertEqual("ALERT", check()["status"])
+            after.unlink()
+            self.assertEqual("ERROR", check()["status"])
+
+    def test_pending_integrity_not_applicable_after_activation(self):
+        self.registry.register(self.grant, **self.trust)
+        self.registry._transition(self.gid, previous="PENDING", following="EXECUTING")
+        self.assertEqual("NOT_APPLICABLE", self.registry.verify_pending_integrity(
+            artifact_id="X", before_path=None, after_path=None)["status"])
