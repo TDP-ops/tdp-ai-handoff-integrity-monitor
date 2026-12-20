@@ -97,5 +97,68 @@ class SignedPolicyHandoffTests(unittest.TestCase):
         self.assertEqual("UNKNOWN", result["policy_status"])
 
 
+class SignedInstructionTests(unittest.TestCase):
+    def setUp(self):
+        self.private = Ed25519PrivateKey.generate()
+        self.expected = dict(policy_ref="POLICY", run_id="RUN",
+                             handoff_id="H", contract_id="C",
+                             contract_version="1", step_id="B",
+                             artifact_id="DATA", event_type="modified",
+                             event_id="EVENT")
+        self.instruction = dict(agent_id="AGENT-B", operation="remove",
+                                parameters={"transform_id": "REMOVE"},
+                                limits={"max_items": 1}, required=["X"],
+                                permitted=["Y"], protected=["Z"])
+
+    def sign(self, **kwargs):
+        return sign_policy_grant(private_key=self.private, issuer_id="ISSUER",
+                                 key_id="KEY", **self.expected, **kwargs)
+
+    def verify(self, grant):
+        from handoff_monitor.policy_evidence import verify_policy_grant
+        return verify_policy_grant(
+            grant, expected=self.expected,
+            trusted_issuer_keys={("ISSUER", "KEY"): self.private.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw)},
+            issuer_policy_scope={"ISSUER": {"POLICY"}},
+            revoked_policy_refs=set(), revoked_issuer_keys=set())
+
+    def test_v3_roundtrip(self):
+        result = self.verify(self.sign(instruction=self.instruction))
+        self.assertEqual("VERIFIED_POLICY_GRANT", result["status"])
+        self.assertEqual(self.instruction, result["instruction"])
+
+    def test_each_instruction_field_is_signed(self):
+        for field, value in dict(agent_id="OTHER", operation="replace",
+                                 parameters={"transform_id": "OTHER"},
+                                 limits={"max_items": 2}, required=["W"],
+                                 permitted=["W"], protected=["W"]).items():
+            with self.subTest(field=field):
+                grant = self.sign(instruction=copy.deepcopy(self.instruction))
+                grant["body"]["instruction"][field] = value
+                self.assertEqual("INVALID_POLICY_SIGNATURE", self.verify(grant)["code"])
+
+    def test_invalid_instruction_scopes_rejected(self):
+        for changes in ({"required": ["X", "X"]}, {"permitted": ["X"]},
+                        {"protected": ["Y"]}, {"required": [], "permitted": []},
+                        {"required": ["Y", "X"]}, {"limits": {"n": 1.5}},
+                        {"agent_id": ""}, {"operation": "unknown"}):
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError):
+                    self.sign(instruction=dict(self.instruction, **changes))
+
+    def test_legacy_versions_still_verify(self):
+        for kwargs in ({}, {"change_scope": {"type": "removed_items", "items": ["X"]}}):
+            with self.subTest(kwargs=kwargs):
+                result = self.verify(self.sign(**kwargs))
+                self.assertEqual("VERIFIED_POLICY_GRANT", result["status"])
+                self.assertNotIn("instruction", result)
+
+    def test_versions_cannot_be_combined(self):
+        with self.assertRaises(ValueError):
+            self.sign(instruction=self.instruction,
+                      change_scope={"type": "removed_items", "items": ["X"]})
+
+
 if __name__ == "__main__":
     unittest.main()
