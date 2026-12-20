@@ -16,7 +16,7 @@ def compare_handoff_with_policy_validated(
         trusted_issuer_keys=None, issuer_policy_scope=None,
         revoked_policy_refs=None, revoked_issuer_keys=None,
         transform_reviews=None, structural_reviews=None,
-        table_reviews=None, **kwargs):
+        table_reviews=None, expected_agent_ids=None, **kwargs):
     """Verify policy approvals for each declared lifecycle event.
 
     policy_approvals maps (manifest_role, event_id) to signed policy grants.
@@ -31,6 +31,11 @@ def compare_handoff_with_policy_validated(
         return output
     if any(x.get("code") == "INVALID_MANIFEST" for x in base.get("findings", [])):
         output["policy_status"] = "NOT_EVALUATED_INVALID_MANIFEST"
+        return output
+    if expected_agent_ids is not None and (not isinstance(expected_agent_ids, dict)
+            or set(expected_agent_ids) - {"sent", "received"}):
+        output["policy_status"] = "INVALID_POLICY_AGENT_CONFIGURATION"
+        output["verdict"] = "ALERT"
         return output
     declared = {}
     for role, manifest in (("sent", sent), ("received", received)):
@@ -58,7 +63,8 @@ def compare_handoff_with_policy_validated(
             trusted_issuer_keys=trusted_issuer_keys,
             issuer_policy_scope=issuer_policy_scope,
             revoked_policy_refs=revoked_policy_refs,
-            revoked_issuer_keys=revoked_issuer_keys)
+            revoked_issuer_keys=revoked_issuer_keys,
+            expected_agent_id=(expected_agent_ids or {}).get(identity[0]))
     results = list(output["policy_results"].values())
     if any(x["status"] == "ALERT" for x in results):
         output["policy_status"] = "ALERT"
