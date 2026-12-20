@@ -140,3 +140,32 @@ class InstructionRegistry:
                 "artifact_id": artifact_id,
                 "grant_ids": [item["grant_id"] for item in pending],
                 "before_sha256": before, "after_sha256": after}
+
+    def verify_pending_transfer(self, *, artifact_id, outcome):
+        """Check a transfer using the engine's verified dispatch/arrival result.
+
+        The caller must supply an authenticated collector result, not a
+        participant declaration. This check covers transport, not execution.
+        """
+        with self._lock:
+            pending = self.pending_protection(artifact_id=artifact_id)
+            if not pending:
+                return {"status": "NOT_APPLICABLE"}
+            if outcome.get("scope") != "collected_dispatch_and_arrival":
+                return {"status": "UNKNOWN", "code": "PENDING_TRANSFER_EVIDENCE_MISSING"}
+            if outcome.get("status") != "VERIFIED":
+                return {"status": outcome["status"], "code": outcome["code"]}
+            dispatch = outcome["checks"]["dispatch"]["dispatch"]["body"]
+            arrival = outcome["checks"]["arrival"]["arrival"]["body"]
+            if (dispatch["run_id"] != self._run_id
+                    or arrival["run_id"] != self._run_id
+                    or dispatch["artifact_id"] != artifact_id
+                    or arrival["artifact_id"] != artifact_id):
+                return {"status": "ALERT", "code": "PENDING_TRANSFER_CONTEXT_MISMATCH"}
+            unchanged = (dispatch["content_sha256"], dispatch["size_bytes"]) == (
+                arrival["content_sha256"], arrival["size_bytes"])
+            return {"status": "VERIFIED" if unchanged else "ALERT",
+                    "code": ("PENDING_ARTIFACT_UNCHANGED" if unchanged
+                             else "PREMATURE_ARTIFACT_MODIFICATION"),
+                    "artifact_id": artifact_id,
+                    "grant_ids": [item["grant_id"] for item in pending]}
