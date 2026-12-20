@@ -69,3 +69,26 @@ class InstructionRegistry:
             record["state"] = following
             return {"status": "TRANSITIONED", "grant_id": grant_id,
                     "state": following}
+
+    def authorize_pending(self, grant_id, *, plan, handoff, action,
+                          expected_agent_id, trusted_issuer_keys,
+                          issuer_policy_scope, revoked_policy_refs,
+                          revoked_issuer_keys):
+        """Check a registered pending instruction against live policy and action.
+
+        This is a read-only check; activation must atomically consume the
+        pending state before dispatching any operation.
+        """
+        from .policy_evidence import authorize_action_before_execution
+        with self._lock:
+            record = self._records.get(grant_id)
+            if record is None or record["state"] != "PENDING":
+                return {"decision": "BLOCK", "status": "ALERT",
+                        "code": "INSTRUCTION_NOT_PENDING"}
+            return authorize_action_before_execution(
+                plan, handoff, action, deepcopy(record["grant"]),
+                expected_agent_id=expected_agent_id,
+                trusted_issuer_keys=trusted_issuer_keys,
+                issuer_policy_scope=issuer_policy_scope,
+                revoked_policy_refs=revoked_policy_refs,
+                revoked_issuer_keys=revoked_issuer_keys)
