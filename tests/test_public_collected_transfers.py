@@ -5,7 +5,7 @@ from handoff_monitor import verify_collected_transfers
 
 
 class PublicCollectedTransferTests(unittest.TestCase):
-    def evaluate(self, *, count=1, evidence=None, collection=None, baseline="UNKNOWN", final="UNKNOWN", policy_events=(), **policy_kwargs):
+    def evaluate(self, *, count=1, evidence=None, collection=None, baseline="UNKNOWN", final="UNKNOWN", policy_events=(), final_evidence=None, **policy_kwargs):
         plan = {"run_id": "R", "steps": ["A", "B"] if count == 1 else ["A", "B", "C"]}
         hops = []
         for i in range(count):
@@ -30,7 +30,7 @@ class PublicCollectedTransferTests(unittest.TestCase):
                    "handoff_monitor.create_authenticated_transfer_collector",
                    return_value=collector) as factory, patch(
                    path, side_effect=[{"verdict": baseline, "findings": []},
-                                      {"verdict": final, "findings": []}]) as compare:
+                                      dict({"verdict": final, "findings": []}, **(final_evidence or {}))]) as compare:
             result = verify_collected_transfers(
                 plan, hops, sources={}, registry=Mock(),
                 sender_ids_by_handoff=identities, receiver_ids_by_handoff=receivers,
@@ -143,3 +143,49 @@ class PublicCollectedTransferTests(unittest.TestCase):
                 self.assertEqual(status, result["policy_status"])
                 self.assertEqual("ALERT" if status == "ALERT" else "UNKNOWN",
                                  result["verdict"])
+
+    def test_pending_protection_public_verdict(self):
+        from test_instruction_registry import InstructionRegistryTests
+        fixture = InstructionRegistryTests()
+        fixture.setUp()
+        self.assertEqual("REGISTERED", fixture.registry.register(
+            fixture.grant, **fixture.trust)["status"])
+
+        def observation(sender, receiver, digest, version):
+            body = dict(run_id="R", artifact_id="X", content_sha256=digest,
+                        size_bytes=1, artifact_version_id=version)
+            return dict(status="VERIFIED", scope="collected_dispatch_and_arrival",
+                        checks={
+                            "dispatch": {"dispatch": {"body": dict(
+                                body, sender_id=sender, from_step=sender)}},
+                            "arrival": {"arrival": {"body": dict(
+                                body, receiver_id=receiver, to_step=receiver)}}})
+
+        for changed in (False, True):
+            incoming = observation("A", "B", "a"*64, "V1")
+            outgoing = observation("B", "C", "b"*64 if changed else "a"*64,
+                                   "V2" if changed else "V1")
+            result, _, _, _ = self.evaluate(
+                count=2, final="PASS", instruction_registry=fixture.registry,
+                final_evidence={
+                    "transfer_edge_results": {
+                        "H0": {"artifacts": {"X": incoming}},
+                        "H1": {"artifacts": {"X": outgoing}}},
+                    "transfer_continuity_results": [{
+                        "incoming_handoff_id": "H0", "outgoing_handoff_id": "H1"}]})
+            self.assertEqual("ALERT" if changed else "PASS", result["verdict"])
+            self.assertEqual(3, len(result["pending_protection_results"]))
+            if changed:
+                self.assertEqual("PREMATURE_ARTIFACT_MODIFICATION",
+                                 result["findings"][-1]["code"])
+
+    def test_pending_missing_observations_block_pass(self):
+        from test_instruction_registry import InstructionRegistryTests
+        fixture = InstructionRegistryTests()
+        fixture.setUp()
+        fixture.registry.register(fixture.grant, **fixture.trust)
+        result, _, _, _ = self.evaluate(
+            final="PASS", instruction_registry=fixture.registry)
+        self.assertEqual("UNKNOWN", result["verdict"])
+        self.assertEqual("PENDING_TRANSFER_EVIDENCE_MISSING",
+                         result["findings"][-1]["code"])
