@@ -296,11 +296,12 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
     return dict(result, collection_results=collection)
 
 
+from .instruction_registry import InstructionRegistry
 from .transport_adapter import ObservedSender, ObservedReceiver
 
 
 __all__ = [
-    "ObservedSender", "ObservedReceiver", "inspect_transfer_sources",
+    "InstructionRegistry", "ObservedSender", "ObservedReceiver", "inspect_transfer_sources",
     "create_authenticated_transfer_collector", "verify_collected_transfers",
     "observe_dispatch", "observe_arrival",
     "compare_handoff_validated", "compare_handoff_complete_validated",
