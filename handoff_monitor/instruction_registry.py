@@ -169,3 +169,31 @@ class InstructionRegistry:
                              else "PREMATURE_ARTIFACT_MODIFICATION"),
                     "artifact_id": artifact_id,
                     "grant_ids": [item["grant_id"] for item in pending]}
+
+    def verify_pending_boundary(self, *, artifact_id, incoming, outgoing):
+        """Compare verified arrival and next dispatch at an intermediate step."""
+        with self._lock:
+            pending = self.pending_protection(artifact_id=artifact_id)
+            if not pending:
+                return {"status": "NOT_APPLICABLE"}
+            for outcome in (incoming, outgoing):
+                if (outcome.get("scope") != "collected_dispatch_and_arrival"
+                        or outcome.get("status") != "VERIFIED"):
+                    return {"status": "ALERT" if outcome.get("status") == "ALERT"
+                            else "UNKNOWN", "code": "PENDING_BOUNDARY_EVIDENCE_UNVERIFIED"}
+            arrival = incoming["checks"]["arrival"]["arrival"]["body"]
+            dispatch = outgoing["checks"]["dispatch"]["dispatch"]["body"]
+            if (arrival["run_id"] != self._run_id
+                    or dispatch["run_id"] != self._run_id
+                    or arrival["artifact_id"] != artifact_id
+                    or dispatch["artifact_id"] != artifact_id
+                    or arrival["to_step"] != dispatch["from_step"]
+                    or arrival["receiver_id"] != dispatch["sender_id"]):
+                return {"status": "ALERT", "code": "PENDING_BOUNDARY_CONTEXT_MISMATCH"}
+            unchanged = (arrival["content_sha256"], arrival["size_bytes"]) == (
+                dispatch["content_sha256"], dispatch["size_bytes"])
+            return {"status": "VERIFIED" if unchanged else "ALERT",
+                    "code": ("PENDING_ARTIFACT_UNCHANGED" if unchanged
+                             else "PREMATURE_ARTIFACT_MODIFICATION"),
+                    "artifact_id": artifact_id,
+                    "grant_ids": [item["grant_id"] for item in pending]}
