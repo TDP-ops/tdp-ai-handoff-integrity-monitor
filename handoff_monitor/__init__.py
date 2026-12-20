@@ -125,7 +125,8 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
                                file_evidence=None, max_bytes=32 * 1024 * 1024,
                                policy_approvals=None, trusted_issuer_keys=None,
                                issuer_policy_scope=None, revoked_policy_refs=None,
-                               revoked_issuer_keys=None, policy_approvals_by_handoff=None):
+                               revoked_issuer_keys=None, policy_approvals_by_handoff=None,
+                               instruction_registry=None):
     """Collect and verify one declared transfer or a declared journey.
 
     One invocation performs one collection cycle. Only authorized native
@@ -278,6 +279,49 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
         result["policy_edge_results"] = policy_edges
         if single:
             result.update(policy_edges[ids[0]])
+    if instruction_registry is not None:
+        if (not isinstance(instruction_registry, InstructionRegistry)
+                or instruction_registry._run_id != plan["run_id"]):
+            result["verdict"] = "ALERT"
+            result["findings"] = list(result.get("findings", [])) + [
+                finding("INVALID_INSTRUCTION_REGISTRY", "ALERT")]
+        else:
+            transfers = result.get("transfer_edge_results", {})
+            if single:
+                transfers = {ids[0]: result.get("transfer_result", {})}
+            protection = []
+            for hop in handoffs:
+                hid = hop["sent"]["handoff_id"]
+                artifacts = transfers.get(hid, {}).get("artifacts", {})
+                for artifact in hop["sent"].get("artifacts", []):
+                    aid = artifact["artifact_id"]
+                    check = instruction_registry.verify_pending_transfer(
+                        artifact_id=aid, outcome=artifacts.get(aid, {}))
+                    if check["status"] != "NOT_APPLICABLE":
+                        protection.append(dict(check, handoff_id=hid, artifact_id=aid))
+            for boundary in result.get("transfer_continuity_results", []):
+                left = boundary["incoming_handoff_id"]
+                right = boundary["outgoing_handoff_id"]
+                incoming = transfers.get(left, {}).get("artifacts", {})
+                outgoing = transfers.get(right, {}).get("artifacts", {})
+                for aid in sorted(set(incoming) | set(outgoing)):
+                    check = instruction_registry.verify_pending_boundary(
+                        artifact_id=aid, incoming=incoming.get(aid, {}),
+                        outgoing=outgoing.get(aid, {}))
+                    if check["status"] != "NOT_APPLICABLE":
+                        protection.append(dict(check, artifact_id=aid,
+                                               incoming_handoff_id=left,
+                                               outgoing_handoff_id=right))
+            result["pending_protection_results"] = protection
+            for check in protection:
+                if check["status"] in ("ALERT", "UNKNOWN"):
+                    if check["status"] == "ALERT" or result["verdict"] != "ALERT":
+                        result["verdict"] = check["status"]
+                    issue = finding(check["code"], check["status"], check["artifact_id"])
+                    for key in ("handoff_id", "incoming_handoff_id", "outgoing_handoff_id"):
+                        if key in check:
+                            issue[key] = check[key]
+                    result["findings"] = list(result.get("findings", [])) + [issue]
     # Surface authentication failures instead of silently losing them when
     # a rejected candidate is not retained by the registry.
     failures = [finding("COLLECTED_EVENT_AUTHENTICATION_FAILED", "ALERT",
