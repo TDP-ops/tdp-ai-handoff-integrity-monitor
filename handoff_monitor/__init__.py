@@ -258,7 +258,9 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
                 trusted_issuer_keys=trusted_issuer_keys,
                 issuer_policy_scope=issuer_policy_scope,
                 revoked_policy_refs=revoked_policy_refs,
-                revoked_issuer_keys=revoked_issuer_keys)
+                revoked_issuer_keys=revoked_issuer_keys,
+                expected_agent_ids={"sent": sender_ids_by_handoff[hid],
+                                    "received": receiver_ids_by_handoff[hid]})
             policy_edges[hid] = {"policy_status": policy["policy_status"],
                                  "policy_results": policy["policy_results"]}
             if policy["verdict"] == "ALERT":
