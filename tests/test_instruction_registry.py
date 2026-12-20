@@ -90,3 +90,36 @@ class InstructionRegistryTests(unittest.TestCase):
         self.registry._transition(self.gid, previous="PENDING", following="EXECUTING")
         self.assertEqual("NOT_APPLICABLE", self.registry.verify_pending_integrity(
             artifact_id="X", before_path=None, after_path=None)["status"])
+
+    def test_activation_cannot_be_reused(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.assertEqual("REGISTERED", self.registry.register(
+            self.grant, **self.trust)["status"])
+        plan = dict(run_id="R", contracts=[dict(
+            contract_id="C", version="1", from_step="A", to_step="B",
+            allowed_lifecycle_events=["modified"], allowed_transforms=["REMOVE"])])
+        handoff = dict(run_id="R", handoff_id="H", contract_id="C",
+                       contract_version="1", from_step="A", to_step="B")
+        action = dict(step_id="B", artifact_id="X", event_type="modified",
+                      event_id="E", policy_ref="P", transform_id="REMOVE",
+                      instruction=self.grant["body"]["instruction"])
+        trust = {key: value for key, value in self.trust.items() if key != "expected"}
+
+        def activate(agent):
+            return self.registry.activate(
+                self.gid, plan=plan, handoff=handoff, action=action,
+                expected_agent_id=agent, **trust)
+
+        self.assertEqual("BLOCK", activate("A")["decision"])
+        self.assertEqual("PENDING", self.registry.get(self.gid)["state"])
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            outcomes = list(pool.map(activate, ["B"] * 4))
+        self.assertEqual(1, sum(item["decision"] == "ALLOW" for item in outcomes))
+        self.assertEqual(3, sum(item["code"] == "INSTRUCTION_NOT_PENDING"
+                                for item in outcomes))
+        self.assertEqual("EXECUTING", self.registry.get(self.gid)["state"])
+        self.assertEqual("BLOCK", activate("B")["decision"])
+        self.registry._transition(self.gid, previous="EXECUTING", following="CLOSED")
+        self.assertEqual("BLOCK", activate("B")["decision"])
+        self.assertEqual("INSTRUCTION_ALREADY_REGISTERED",
+                         self.registry.register(self.grant, **self.trust)["code"])
