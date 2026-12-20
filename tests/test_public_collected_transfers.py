@@ -72,6 +72,8 @@ class PublicCollectedTransferTests(unittest.TestCase):
                                  "policy_results": {}}) as verify:
             result, _, _, _ = self.evaluate(policy_events=(0,), policy_approvals={})
         verify.assert_called_once()
+        self.assertEqual(verify.call_args.kwargs["expected_agent_ids"],
+                         {"sent": "A", "received": "B"})
         self.assertEqual(result["verdict"], "UNKNOWN")
         self.assertEqual(result["policy_status"], "VERIFIED_POLICY_AUTHORIZATIONS")
 
@@ -103,3 +105,41 @@ class PublicCollectedTransferTests(unittest.TestCase):
             policy_approvals_by_handoff={"OTHER": {}})
         self.assertEqual(result["verdict"], "ALERT")
         factory.assert_not_called()
+
+    def test_policy_adapter_binds_signed_agent_by_manifest_role(self):
+        from handoff_monitor.policy_handoff import compare_handoff_with_policy_validated
+        from handoff_monitor.policy_evidence import sign_policy_grant
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+        private = Ed25519PrivateKey.generate()
+        plan = dict(run_id="R", contracts=[dict(
+            contract_id="C", version="1", from_step="A", to_step="B",
+            allowed_lifecycle_events=["modified"], allowed_transforms=["REMOVE"])])
+        context = dict(run_id="R", handoff_id="H", contract_id="C",
+                       contract_version="1", from_step="A", to_step="B")
+        event = dict(event_id="M", event_type="modified", step_id="B",
+                     artifact_id="X", policy_ref="P", transform_id="REMOVE")
+        sent = dict(context, manifest_role="sent", lifecycle_events=[])
+        received = dict(context, manifest_role="received", lifecycle_events=[event])
+        grant = sign_policy_grant(
+            private_key=private, issuer_id="I", key_id="K", policy_ref="P",
+            run_id="R", handoff_id="H", contract_id="C", contract_version="1",
+            step_id="B", artifact_id="X", event_type="modified", event_id="M",
+            instruction=dict(agent_id="B", operation="remove",
+                             parameters={"transform_id": "REMOVE"}, limits={},
+                             required=["X"], permitted=[], protected=[]))
+        for agent, status in (("B", "VERIFIED_POLICY_AUTHORIZATIONS"),
+                              ("A", "ALERT"), (None, "UNKNOWN")):
+            with self.subTest(agent=agent), patch(
+                    "handoff_monitor.policy_handoff.compare_handoff_validated",
+                    return_value={"verdict": "UNKNOWN", "findings": []}):
+                result = compare_handoff_with_policy_validated(
+                    plan, sent, received, policy_approvals={("received", "M"): grant},
+                    trusted_issuer_keys={("I", "K"): private.public_key().public_bytes(
+                        serialization.Encoding.Raw, serialization.PublicFormat.Raw)},
+                    issuer_policy_scope={"I": {"P"}}, revoked_policy_refs=set(),
+                    revoked_issuer_keys=set(),
+                    expected_agent_ids={"sent": "A", "received": agent})
+                self.assertEqual(status, result["policy_status"])
+                self.assertEqual("ALERT" if status == "ALERT" else "UNKNOWN",
+                                 result["verdict"])
