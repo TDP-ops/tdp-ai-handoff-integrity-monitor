@@ -73,12 +73,20 @@ def png_dimensions(path):
 
 
 def png_grayscale_pixels(path):
+    return _png_pixels(Path(path).read_bytes(), grayscale=True)
+
+
+def png_rgb_pixels(raw):
+    """Decode supported RGB8 PNG bytes without losing color information."""
+    return _png_pixels(raw, grayscale=False)
+
+
+def _png_pixels(raw, *, grayscale):
     """Decode bounded 8-bit RGB PNG into grayscale intensities (0..255).
 
     Supports all standard PNG filter types. RGBA and color-management chunks
     are deliberately unsupported for reproducible quality metrics.
     """
-    raw = Path(path).read_bytes()
     if len(raw) > 8 * 1024 * 1024 or raw[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("Unsupported PNG signature or input size")
     offset = 8
@@ -158,6 +166,7 @@ def png_grayscale_pixels(path):
             at = 3 * x
             r, g, b = line[at:at + 3]
             # Deterministic BT.601 integer grayscale.
-            values.append((299 * r + 587 * g + 114 * b + 500) // 1000)
+            values.append((299 * r + 587 * g + 114 * b + 500) // 1000
+                          if grayscale else (r, g, b))
         prev = line
     return width, height, values
