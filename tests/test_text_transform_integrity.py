@@ -25,6 +25,15 @@ class TextTransformIntegrityTests(unittest.TestCase):
         for after in (b"A\r\nC\r\n", b"\xff", b"\xef\xbb\xbfA\n"):
             self.assertEqual("UNKNOWN", self.compare(after)["status"])
 
-    def test_optional_removal_abstains(self):
-        self.assertEqual("UNKNOWN", self.compare(
+    def test_optional_removal(self):
+        self.assertEqual("PASS_SCOPED", self.compare(
             b"A\n", permitted=("line:3",))["status"])
+        self.assertEqual("PASS_SCOPED", self.compare(
+            b"A\nC\n", permitted=("line:3",))["status"])
+        self.assertEqual("ALERT", self.compare(
+            b"D\n", permitted=("line:3",))["status"])
+
+    def test_ambiguous_optional_removal(self):
+        self.assertEqual("UNKNOWN", compare_text_removals(
+            before=b"A\nA\n", after=b"A\n", required=(),
+            permitted=("line:1", "line:2"))["status"])
