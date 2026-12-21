@@ -31,7 +31,30 @@ def compare_text_removals(*, before, after, required, permitted):
     if any(i >= len(left) for i in mandatory):
         return {"status": "ALERT", "code": "TEXT_REQUIRED_LINE_ABSENT"}
     if optional:
-        return {"status": "UNKNOWN", "code": "TEXT_OPTIONAL_REMOVAL_NOT_SUPPORTED"}
+        # Count valid alignments, capped at two. A unique alignment proves
+        # which original optional lines were actually removed.
+        states = {0: 1}
+        work = 0
+        for i, line in enumerate(left):
+            if i in mandatory:
+                continue
+            following = {}
+            for j, count in states.items():
+                work += 1
+                if work > 1000000:
+                    return {"status": "UNKNOWN", "code": "TEXT_ALIGNMENT_LIMIT"}
+                if i in optional:
+                    following[j] = min(2, following.get(j, 0) + count)
+                if j < len(right) and line == right[j]:
+                    following[j+1] = min(2, following.get(j+1, 0) + count)
+            states = following
+            if not states:
+                break
+        count = states.get(len(right), 0)
+        return {"status": ("PASS_SCOPED" if count == 1 else
+                           "UNKNOWN" if count > 1 else "ALERT"),
+                "code": "TEXT_OPTIONAL_REMOVAL_COMPARISON",
+                "scope": "exact_remaining_utf8_bytes"}
     expected = b"".join(line for i, line in enumerate(left) if i not in mandatory)
     return {"status": "PASS_SCOPED" if expected == after else "ALERT",
             "code": "TEXT_REMOVAL_COMPARISON",
