@@ -261,3 +261,45 @@ class InstructionRegistry:
                 "arrival": deepcopy(body)}
             return {"status": "CAPTURED", "grant_id": grant_id,
                     "content_sha256": digest, "size_bytes": len(data)}
+
+    def capture_after(self, grant_id, *, result_file, outgoing):
+        """Retain immutable output bytes matching a verified next dispatch."""
+        import hashlib
+        from pathlib import Path
+        from .receiver_evidence import MAX_BYTES
+        with self._lock:
+            record = self._records.get(grant_id)
+            if record is None or record["state"] != "EXECUTING":
+                return {"status": "ALERT", "code": "INSTRUCTION_NOT_EXECUTING"}
+            if "before_capture" not in record:
+                return {"status": "UNKNOWN", "code": "BEFORE_CAPTURE_MISSING"}
+            if "after_capture" in record:
+                return {"status": "ALERT", "code": "AFTER_CAPTURE_ALREADY_EXISTS"}
+            if (outgoing.get("scope") != "collected_dispatch_and_arrival"
+                    or outgoing.get("status") != "VERIFIED"):
+                return {"status": "ALERT" if outgoing.get("status") == "ALERT"
+                        else "UNKNOWN", "code": "AFTER_DISPATCH_UNVERIFIED"}
+            body = outgoing["checks"]["dispatch"]["dispatch"]["body"]
+            context = record["context"]
+            before = record["before_capture"]["arrival"]
+            if (body.get("run_id") != context["run_id"]
+                    or body.get("artifact_id") != context["artifact_id"]
+                    or body.get("from_step") != context["step_id"]
+                    or body.get("sender_id") != before["receiver_id"]):
+                return {"status": "ALERT", "code": "AFTER_CAPTURE_CONTEXT_MISMATCH"}
+            try:
+                with Path(result_file).open("rb") as stream:
+                    data = stream.read(MAX_BYTES + 1)
+            except (OSError, TypeError, ValueError) as exc:
+                return {"status": "ERROR", "code": "AFTER_CAPTURE_READ_ERROR",
+                        "error_type": type(exc).__name__}
+            if len(data) > MAX_BYTES:
+                return {"status": "ERROR", "code": "AFTER_CAPTURE_SIZE_UNSUPPORTED"}
+            digest = hashlib.sha256(data).hexdigest()
+            if (digest, len(data)) != (body["content_sha256"], body["size_bytes"]):
+                return {"status": "ALERT", "code": "AFTER_CAPTURE_BYTES_MISMATCH"}
+            record["after_capture"] = {
+                "data": data, "content_sha256": digest, "size_bytes": len(data),
+                "dispatch": deepcopy(body)}
+            return {"status": "CAPTURED", "grant_id": grant_id,
+                    "content_sha256": digest, "size_bytes": len(data)}
