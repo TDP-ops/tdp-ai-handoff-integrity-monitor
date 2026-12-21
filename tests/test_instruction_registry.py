@@ -123,3 +123,50 @@ class InstructionRegistryTests(unittest.TestCase):
         self.assertEqual("BLOCK", activate("B")["decision"])
         self.assertEqual("INSTRUCTION_ALREADY_REGISTERED",
                          self.registry.register(self.grant, **self.trust)["code"])
+
+    def test_transformation_captures(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import hashlib
+        self.registry.register(self.grant, **self.trust)
+        def outcome(stage, data, **overrides):
+            body = dict(run_id="R", handoff_id="H", contract_id="C",
+                        contract_version="1", artifact_id="X",
+                        to_step="B", receiver_id="B", from_step="B", sender_id="B",
+                        content_sha256=hashlib.sha256(data).hexdigest(),
+                        size_bytes=len(data))
+            body.update(overrides)
+            return dict(status="VERIFIED", scope="collected_dispatch_and_arrival",
+                        checks={stage: {stage: {"body": body}}})
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "artifact.txt"
+            path.write_bytes(b"original")
+            def before(evidence):
+                return self.registry.capture_before(
+                    self.gid, source_file=path, incoming=evidence)
+            self.assertEqual("UNKNOWN", before({})["status"])
+            self.assertEqual("ALERT", before(outcome("arrival", b"wrong"))["status"])
+            self.assertEqual("ALERT", before(outcome(
+                "arrival", b"original", receiver_id="OTHER"))["status"])
+            self.assertEqual("CAPTURED", before(outcome("arrival", b"original"))["status"])
+            self.assertEqual("ALERT", before(outcome("arrival", b"original"))["status"])
+            self.registry._transition(self.gid, previous="PENDING", following="EXECUTING")
+            self.assertEqual("UNKNOWN", self.registry.transformation_evidence(self.gid)["status"])
+            path.write_bytes(b"changed")
+            def after(evidence):
+                return self.registry.capture_after(
+                    self.gid, result_file=path, outgoing=evidence)
+            self.assertEqual("ALERT", after(outcome("dispatch", b"wrong"))["status"])
+            self.assertEqual("ALERT", after(outcome(
+                "dispatch", b"changed", sender_id="OTHER"))["status"])
+            self.assertEqual("CAPTURED", after(outcome("dispatch", b"changed"))["status"])
+            self.assertEqual("ALERT", after(outcome("dispatch", b"changed"))["status"])
+            path.unlink()
+            evidence = self.registry.transformation_evidence(self.gid)
+            self.assertEqual("CAPTURED", evidence["status"])
+            self.assertEqual(b"original", evidence["before"]["data"])
+            self.assertEqual(b"changed", evidence["after"]["data"])
+            self.assertEqual(self.grant["body"]["instruction"], evidence["instruction"])
+            evidence["instruction"]["required"].clear()
+            self.assertEqual(["X"], self.registry.transformation_evidence(
+                self.gid)["instruction"]["required"])
