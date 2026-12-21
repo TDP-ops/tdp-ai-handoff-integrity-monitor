@@ -303,3 +303,20 @@ class InstructionRegistry:
                 "dispatch": deepcopy(body)}
             return {"status": "CAPTURED", "grant_id": grant_id,
                     "content_sha256": digest, "size_bytes": len(data)}
+
+    def transformation_evidence(self, grant_id):
+        """Return the isolated before/after pair for independent verification.
+
+        Capture availability is not proof that the instruction was executed.
+        """
+        with self._lock:
+            record = self._records.get(grant_id)
+            if record is None or record["state"] != "EXECUTING":
+                return {"status": "ALERT", "code": "INSTRUCTION_NOT_EXECUTING"}
+            if "before_capture" not in record or "after_capture" not in record:
+                return {"status": "UNKNOWN", "code": "TRANSFORMATION_CAPTURE_INCOMPLETE"}
+            return {"status": "CAPTURED", "grant_id": grant_id,
+                    "context": deepcopy(record["context"]),
+                    "instruction": deepcopy(record["grant"]["body"]["instruction"]),
+                    "before": deepcopy(record["before_capture"]),
+                    "after": deepcopy(record["after_capture"])}
