@@ -217,3 +217,47 @@ class InstructionRegistry:
             if transition["status"] != "TRANSITIONED":
                 return dict(transition, decision="BLOCK")
             return dict(outcome, state="EXECUTING")
+
+    def capture_before(self, grant_id, *, source_file, incoming):
+        """Retain immutable input bytes matching a verified arrival.
+
+        The caller is the trusted verifier and supplies its own file path
+        and authenticated transfer outcome. No agent-provided claim is trusted.
+        """
+        import hashlib
+        from pathlib import Path
+        from .receiver_evidence import MAX_BYTES
+        with self._lock:
+            record = self._records.get(grant_id)
+            if record is None or record["state"] != "PENDING":
+                return {"status": "ALERT", "code": "INSTRUCTION_NOT_PENDING"}
+            if "before_capture" in record:
+                return {"status": "ALERT", "code": "BEFORE_CAPTURE_ALREADY_EXISTS"}
+            if (incoming.get("scope") != "collected_dispatch_and_arrival"
+                    or incoming.get("status") != "VERIFIED"):
+                return {"status": "UNKNOWN", "code": "BEFORE_ARRIVAL_UNVERIFIED"}
+            body = incoming["checks"]["arrival"]["arrival"]["body"]
+            context = record["context"]
+            for field in ("run_id", "handoff_id", "contract_id",
+                          "contract_version", "artifact_id"):
+                if body.get(field) != context[field]:
+                    return {"status": "ALERT", "code": "BEFORE_CAPTURE_CONTEXT_MISMATCH"}
+            if (body.get("to_step") != context["step_id"]
+                    or body.get("receiver_id") != record["grant"]["body"]["instruction"]["agent_id"]):
+                return {"status": "ALERT", "code": "BEFORE_CAPTURE_OWNER_MISMATCH"}
+            try:
+                with Path(source_file).open("rb") as stream:
+                    data = stream.read(MAX_BYTES + 1)
+            except (OSError, TypeError, ValueError) as exc:
+                return {"status": "ERROR", "code": "BEFORE_CAPTURE_READ_ERROR",
+                        "error_type": type(exc).__name__}
+            if len(data) > MAX_BYTES:
+                return {"status": "ERROR", "code": "BEFORE_CAPTURE_SIZE_UNSUPPORTED"}
+            digest = hashlib.sha256(data).hexdigest()
+            if (digest, len(data)) != (body["content_sha256"], body["size_bytes"]):
+                return {"status": "ALERT", "code": "BEFORE_CAPTURE_BYTES_MISMATCH"}
+            record["before_capture"] = {
+                "data": data, "content_sha256": digest, "size_bytes": len(data),
+                "arrival": deepcopy(body)}
+            return {"status": "CAPTURED", "grant_id": grant_id,
+                    "content_sha256": digest, "size_bytes": len(data)}
