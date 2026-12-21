@@ -20,6 +20,15 @@ def _observations(raw):
         # Compare worksheet parts by exact package identity. Workbook mapping
         # and all other parts must remain byte-identical for this scope.
         fixed, cells = {}, {}
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            strings = ET.fromstring(archive.read("xl/sharedStrings.xml"))
+            if strings.tag != SS + "sst":
+                raise ValueError("Unsupported shared strings")
+            for item in strings:
+                if item.tag != SS + "si" or len(item) != 1 or item[0].tag != SS + "t":
+                    raise ValueError("Unsupported rich shared string")
+                shared.append(item[0].text or "")
         for name in names:
             data = archive.read(name)
             if not (name.startswith("xl/worksheets/") and name.endswith(".xml")
@@ -40,11 +49,22 @@ def _observations(raw):
                         raise ValueError("Ambiguous cell")
                     value = cell.find(SS + "v")
                     formula = cell.find(SS + "f")
-                    if (value is not None and not value.attrib and not len(value)
+                    if (formula is not None and not formula.attrib and not len(formula)
+                            and formula.text and "[" not in formula.text and "]" not in formula.text):
+                        cells[key] = ["formula", formula.text]
+                        formula.text = "__OBSERVED_FORMULA__"
+                    elif (value is not None and formula is None and cell.get("t") == "s"
+                          and not value.attrib and not len(value)):
+                        index = value.text or ""
+                        if not index.isascii() or not index.isdecimal() or int(index) >= len(shared):
+                            raise ValueError("Invalid shared string reference")
+                        cells[key] = ["s", shared[int(index)]]
+                        value.text = "__OBSERVED_VALUE__"
+                    elif (value is not None and not value.attrib and not len(value)
                             and formula is None and cell.get("t", "n") in ("n", "b", "str", "e")):
                         cells[key] = [cell.get("t", "n"), value.text or ""]
                         value.text = "__OBSERVED_VALUE__"
-                    # All other cells, formulas and structural XML stay fixed.
+                    # Unsupported cells and structural XML stay fixed.
             fixed[name] = ET.tostring(root)
         if not cells:
             raise ValueError("No supported stored cells")
