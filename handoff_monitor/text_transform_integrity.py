@@ -29,7 +29,12 @@ def compare_text_removals(*, before, after, required, permitted):
     except (ValueError, UnicodeError, TypeError):
         return {"status": "UNKNOWN", "code": "TEXT_CONTENT_NOT_COMPARABLE"}
     if any(i >= len(left) for i in mandatory):
-        return {"status": "ALERT", "code": "TEXT_REQUIRED_LINE_ABSENT"}
+        return {"status": "ALERT", "code": "TEXT_REQUIRED_LINE_ABSENT",
+                "missing_required": sorted(f"line:{i+1}" for i in mandatory if i >= len(left))}
+    if required and before == after:
+        return {"status": "ALERT", "code": "TEXT_REQUIRED_REMOVALS_NOT_EXECUTED",
+                "missing_required": sorted(required), "removed": [],
+                "scope": "exact_remaining_utf8_bytes"}
     if optional:
         # Count valid alignments, capped at two. A unique alignment proves
         # which original optional lines were actually removed.
