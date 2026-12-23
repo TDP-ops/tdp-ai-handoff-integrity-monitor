@@ -170,3 +170,57 @@ class InstructionRegistryTests(unittest.TestCase):
             evidence["instruction"]["required"].clear()
             self.assertEqual(["X"], self.registry.transformation_evidence(
                 self.gid)["instruction"]["required"])
+
+    def test_signed_csv_transformation_integration(self):
+        import hashlib
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        for output, expected_status in (
+                (b"Y\n2\n", "PASS_SCOPED"),
+                (b"X,Y\n1,2\n", "ALERT"),
+                (b"Y\n9\n", "ALERT")):
+            with self.subTest(output=output), TemporaryDirectory() as folder:
+                key = Ed25519PrivateKey.generate()
+                trust = dict(self.trust, trusted_issuer_keys={
+                    ("I", "K"): key.public_key().public_bytes(
+                        serialization.Encoding.Raw, serialization.PublicFormat.Raw)})
+                instruction = dict(agent_id="B", operation="remove",
+                                   parameters={"transform_id":"REMOVE", "format":"csv"},
+                                   limits={}, required=["X"], permitted=[], protected=[])
+                grant = sign_policy_grant(private_key=key, issuer_id="I", key_id="K",
+                                          **self.expected, instruction=instruction)
+                registry = InstructionRegistry("R")
+                gid = grant["body"]["grant_id"]
+                self.assertEqual("REGISTERED", registry.register(grant, **trust)["status"])
+                def observation(stage, data):
+                    body = dict(run_id="R", handoff_id="H", contract_id="C",
+                                contract_version="1", artifact_id="X",
+                                to_step="B", receiver_id="B", from_step="B", sender_id="B",
+                                content_sha256=hashlib.sha256(data).hexdigest(),
+                                size_bytes=len(data))
+                    return dict(status="VERIFIED", scope="collected_dispatch_and_arrival",
+                                checks={stage:{stage:{"body":body}}})
+                original = b"X,Y\n1,2\n"
+                path = Path(folder) / "artifact.csv"
+                path.write_bytes(original)
+                self.assertEqual("CAPTURED", registry.capture_before(
+                    gid, source_file=path, incoming=observation("arrival", original))["status"])
+                plan = dict(run_id="R", contracts=[dict(
+                    contract_id="C", version="1", from_step="A", to_step="B",
+                    allowed_lifecycle_events=["modified"], allowed_transforms=["REMOVE"])])
+                handoff = dict(run_id="R", handoff_id="H", contract_id="C",
+                               contract_version="1", from_step="A", to_step="B")
+                action = dict(step_id="B", artifact_id="X", event_type="modified",
+                              event_id="E", policy_ref="P", transform_id="REMOVE",
+                              instruction=instruction)
+                self.assertEqual("ALLOW", registry.activate(
+                    gid, plan=plan, handoff=handoff, action=action, expected_agent_id="B",
+                    **{k:v for k,v in trust.items() if k != "expected"})["decision"])
+                self.assertEqual("UNKNOWN", registry.verify_transformation(gid)["status"])
+                path.write_bytes(output)
+                self.assertEqual("CAPTURED", registry.capture_after(
+                    gid, result_file=path, outgoing=observation("dispatch", output))["status"])
+                path.unlink()
+                result = registry.verify_transformation(gid)
+                self.assertEqual(expected_status, result["status"])
+                self.assertEqual("EXECUTING", registry.get(gid)["state"])
