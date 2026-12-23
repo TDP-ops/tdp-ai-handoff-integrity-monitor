@@ -37,3 +37,23 @@ class TextTransformIntegrityTests(unittest.TestCase):
         self.assertEqual("UNKNOWN", compare_text_removals(
             before=b"A\nA\n", after=b"A\n", required=(),
             permitted=("line:1", "line:2"))["status"])
+
+    def test_observed_removal_selectors(self):
+        for output, permitted, expected in (
+                (b"A\nC\n", (), ["line:2"]),
+                (b"A\nC\n", ("line:3",), ["line:2"]),
+                (b"A\n", ("line:3",), ["line:2", "line:3"])):
+            with self.subTest(output=output, permitted=permitted):
+                result = self.compare(output, permitted=permitted)
+                self.assertEqual("PASS_SCOPED", result["status"])
+                self.assertEqual(expected, result["removed"])
+
+    def test_no_unproven_removal_reported(self):
+        result = compare_text_removals(
+            before=b"A\nA\n", after=b"A\n", required=(),
+            permitted=("line:1", "line:2"))
+        self.assertEqual("UNKNOWN", result["status"])
+        self.assertEqual([], result["removed"])
+        result = self.compare(b"A\nD\n")
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual([], result["removed"])
