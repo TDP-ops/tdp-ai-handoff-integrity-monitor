@@ -320,3 +320,18 @@ class InstructionRegistry:
                     "instruction": deepcopy(record["grant"]["body"]["instruction"]),
                     "before": deepcopy(record["before_capture"]),
                     "after": deepcopy(record["after_capture"])}
+
+    def verify_transformation(self, grant_id):
+        """Independently compare immutable captures using the registered grant.
+
+        This scoped result does not close the grant or upgrade journey verdicts.
+        """
+        from .transformation_dispatch import compare_captured_transformation
+        with self._lock:
+            evidence = self.transformation_evidence(grant_id)
+            if evidence["status"] != "CAPTURED":
+                return evidence
+            outcome = compare_captured_transformation(evidence)
+            return dict(outcome, grant_id=grant_id,
+                        before_sha256=evidence["before"]["content_sha256"],
+                        after_sha256=evidence["after"]["content_sha256"])
