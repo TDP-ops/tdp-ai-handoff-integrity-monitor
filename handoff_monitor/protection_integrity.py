@@ -3,6 +3,9 @@ import csv
 import re
 import wave
 import zlib
+import zipfile
+from xml.etree import ElementTree as ET
+from .xlsx_transform_integrity import _observations
 from .image_structure import png_rgb_pixels
 from .wav_transform_integrity import _samples
 from .csv_transform_integrity import _rows
@@ -59,6 +62,11 @@ def verify_protected_members(fmt, before, after, protected):
                     raise KeyError(key)
                 offset = (frame*channels+channel)*width
                 return [width, rate, data[offset:offset+width].hex()]
+        elif fmt == "xlsx":
+            _, left = _observations(before)
+            _, right = _observations(after)
+            def value(cells, key):
+                return cells[key]
         else:
             raise ValueError("Unsupported protection format")
         absent, changed = [], []
@@ -81,5 +89,6 @@ def verify_protected_members(fmt, before, after, protected):
                 "code": "PROTECTED_MEMBER_COMPARISON",
                 "protected_missing_source": sorted(absent),
                 "protected_changed": sorted(changed)}
-    except (ValueError, UnicodeError, csv.Error, RecursionError, ArithmeticError, wave.Error, EOFError, zlib.error):
+    except (ValueError, UnicodeError, csv.Error, RecursionError, ArithmeticError, wave.Error, EOFError, zlib.error,
+            ET.ParseError, zipfile.BadZipFile, RuntimeError):
         return {"status": "UNKNOWN", "code": "PROTECTED_MEMBERS_NOT_COMPARABLE"}
