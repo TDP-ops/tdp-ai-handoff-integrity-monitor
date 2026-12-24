@@ -45,7 +45,7 @@ def compare_captured_transformation(evidence):
     # Protected selectors are disjoint by signature validation. Nested
     # selectors require additional ancestor/descendant checks before use.
     protected = instruction["protected"]
-    if protected:
+    if protected and params["format"] != "txt":
         if params["format"] not in ("csv", "json"):
             return {"status": "UNKNOWN", "code": "EXPLICIT_PROTECTION_NOT_YET_SUPPORTED"}
         from .protection_integrity import verify_protected_members
@@ -58,6 +58,8 @@ def compare_captured_transformation(evidence):
                   after=evidence["after"]["data"],
                   required=instruction["required"],
                   permitted=instruction["permitted"])
+    if protected and params["format"] == "txt":
+        kwargs["protected"] = protected
     if operation == "replace":
         if not isinstance(params["replacements"], dict):
             return {"status": "ALERT", "code": "INVALID_SIGNED_REPLACEMENTS"}
