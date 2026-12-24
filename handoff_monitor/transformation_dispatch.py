@@ -44,8 +44,16 @@ def compare_captured_transformation(evidence):
         return {"status": "UNKNOWN", "code": "SIGNED_PARAMETERS_OR_LIMITS_UNSUPPORTED"}
     # Protected selectors are disjoint by signature validation. Nested
     # selectors require additional ancestor/descendant checks before use.
-    if instruction["protected"]:
-        return {"status": "UNKNOWN", "code": "EXPLICIT_PROTECTION_NOT_YET_SUPPORTED"}
+    protected = instruction["protected"]
+    if protected:
+        if params["format"] not in ("csv", "json"):
+            return {"status": "UNKNOWN", "code": "EXPLICIT_PROTECTION_NOT_YET_SUPPORTED"}
+        from .protection_integrity import verify_protected_members
+        protection = verify_protected_members(
+            params["format"], evidence["before"]["data"],
+            evidence["after"]["data"], protected)
+        if protection["status"] != "VERIFIED":
+            return protection
     kwargs = dict(before=evidence["before"]["data"],
                   after=evidence["after"]["data"],
                   required=instruction["required"],
