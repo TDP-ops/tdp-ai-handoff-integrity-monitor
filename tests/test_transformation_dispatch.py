@@ -39,7 +39,7 @@ class TransformationDispatchTests(unittest.TestCase):
 
     def test_unsupported_scope(self):
         for field, value in (("limits", {"max":1}), ("protected", ["Y"])):
-            evidence = self.evidence("txt","remove")
+            evidence = self.evidence("sqlite","remove")
             evidence["instruction"][field] = value
             self.assertEqual("UNKNOWN", dispatch.compare_captured_transformation(evidence)["status"])
         self.assertEqual("UNKNOWN", dispatch.compare_captured_transformation(
@@ -70,3 +70,28 @@ class TransformationDispatchTests(unittest.TestCase):
         result = dispatch.compare_captured_transformation(evidence)
         self.assertEqual("ALERT", result["status"])
         self.assertEqual(["/X/Y"], result["protected_changed"])
+
+
+    def test_txt_protection(self):
+        evidence = self.evidence("txt", "remove")
+        evidence["instruction"]["required"] = ["line:2"]
+        evidence["instruction"]["protected"] = ["line:3"]
+        evidence["before"]["data"] = b"A\nB\nC\n"
+        evidence["after"]["data"] = b"A\nC\n"
+        self.assertEqual("PASS_SCOPED", dispatch.compare_captured_transformation(evidence)["status"])
+        evidence["after"]["data"] = b"A\n"
+        result = dispatch.compare_captured_transformation(evidence)
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual(["line:3"], result["protected_changed"])
+        evidence["instruction"]["protected"] = ["line:4"]
+        result = dispatch.compare_captured_transformation(evidence)
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual(["line:4"], result["protected_missing_source"])
+
+    def test_txt_protection_ambiguous(self):
+        evidence = self.evidence("txt", "remove")
+        evidence["instruction"]["required"] = ["line:1"]
+        evidence["instruction"]["protected"] = ["line:2"]
+        evidence["before"]["data"] = b"A\nA\n"
+        evidence["after"]["data"] = b"A\n"
+        self.assertEqual("UNKNOWN", dispatch.compare_captured_transformation(evidence)["status"])
