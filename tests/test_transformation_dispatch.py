@@ -95,3 +95,35 @@ class TransformationDispatchTests(unittest.TestCase):
         evidence["before"]["data"] = b"A\nA\n"
         evidence["after"]["data"] = b"A\n"
         self.assertEqual("UNKNOWN", dispatch.compare_captured_transformation(evidence)["status"])
+
+    def test_png_protection(self):
+        from test_png_transform_integrity import png
+        evidence = self.evidence("png", "replace")
+        evidence["instruction"]["required"] = ["pixel:0:0"]
+        evidence["instruction"]["protected"] = ["pixel:1:0"]
+        evidence["instruction"]["parameters"]["replacements"] = {"pixel:0:0":[1,0,0]}
+        evidence["before"]["data"] = png([0]*27)
+        evidence["after"]["data"] = png([1]+[0]*26)
+        self.assertEqual("PASS_SCOPED", dispatch.compare_captured_transformation(evidence)["status"])
+        evidence["after"]["data"] = png([1,0,0,0,1,0]+[0]*21)
+        result = dispatch.compare_captured_transformation(evidence)
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual(["pixel:1:0"], result["protected_changed"])
+        evidence["instruction"]["protected"] = ["pixel:9:0"]
+        self.assertEqual(["pixel:9:0"], dispatch.compare_captured_transformation(evidence)["protected_missing_source"])
+
+    def test_wav_protection(self):
+        from test_wav_transform_integrity import wav
+        evidence = self.evidence("wav", "replace")
+        evidence["instruction"]["required"] = ["sample:0:0"]
+        evidence["instruction"]["protected"] = ["sample:1:0"]
+        evidence["instruction"]["parameters"]["replacements"] = {"sample:0:0":-5}
+        evidence["before"]["data"] = wav([0,10,-20])
+        evidence["after"]["data"] = wav([-5,10,-20])
+        self.assertEqual("PASS_SCOPED", dispatch.compare_captured_transformation(evidence)["status"])
+        evidence["after"]["data"] = wav([-5,11,-20])
+        result = dispatch.compare_captured_transformation(evidence)
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual(["sample:1:0"], result["protected_changed"])
+        evidence["instruction"]["protected"] = ["sample:9:0"]
+        self.assertEqual(["sample:9:0"], dispatch.compare_captured_transformation(evidence)["protected_missing_source"])
