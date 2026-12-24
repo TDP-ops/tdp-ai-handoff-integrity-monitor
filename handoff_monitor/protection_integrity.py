@@ -1,0 +1,59 @@
+"""Verify explicit protected CSV columns and JSON object members."""
+import csv
+from .csv_transform_integrity import _rows
+from .json_transform_integrity import _parse, _diff
+
+
+def _member(root, pointer):
+    if not pointer.startswith("/"):
+        raise ValueError("Invalid pointer")
+    import re
+    for token in pointer[1:].split("/"):
+        if re.search(r"~(?![01])", token):
+            raise ValueError("Invalid pointer escape")
+        token = token.replace("~1", "/").replace("~0", "~")
+        if isinstance(root, dict):
+            root = root[token]
+        elif isinstance(root, list) and re.fullmatch(r"0|[1-9][0-9]*", token):
+            root = root[int(token)]
+        else:
+            raise KeyError(pointer)
+    return root
+
+
+def verify_protected_members(fmt, before, after, protected):
+    try:
+        if fmt == "csv":
+            left, right = _rows(before), _rows(after)
+            def value(rows, key):
+                if key not in rows[0]:
+                    raise KeyError(key)
+                i = rows[0].index(key)
+                return [row[i] for row in rows[1:]]
+        elif fmt == "json":
+            left, right = _parse(before), _parse(after)
+            value = _member
+        else:
+            raise ValueError("Unsupported protection format")
+        absent, changed = [], []
+        for key in protected:
+            try:
+                a = value(left, key)
+            except (KeyError, IndexError):
+                absent.append(key)
+                continue
+            try:
+                b = value(right, key)
+            except (KeyError, IndexError):
+                changed.append(key)
+                continue
+            removed, modified, added = [], [], []
+            _diff(a, b, "", removed, modified, added)
+            if removed or modified or added:
+                changed.append(key)
+        return {"status": "ALERT" if absent or changed else "VERIFIED",
+                "code": "PROTECTED_MEMBER_COMPARISON",
+                "protected_missing_source": sorted(absent),
+                "protected_changed": sorted(changed)}
+    except (ValueError, UnicodeError, csv.Error, RecursionError, ArithmeticError):
+        return {"status": "UNKNOWN", "code": "PROTECTED_MEMBERS_NOT_COMPARABLE"}
