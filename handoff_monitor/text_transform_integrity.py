@@ -35,39 +35,39 @@ def compare_text_removals(*, before, after, required, permitted):
         return {"status": "ALERT", "code": "TEXT_REQUIRED_REMOVALS_NOT_EXECUTED",
                 "missing_required": sorted(required), "removed": [],
                 "scope": "exact_remaining_utf8_bytes"}
-    if optional:
-        # Count valid alignments, capped at two. A unique alignment proves
-        # which original optional lines were actually removed.
-        states = {0: (1, ())}
-        work = 0
-        for i, line in enumerate(left):
-            if i in mandatory:
-                continue
-            following = {}
-            for j, (count, removed) in states.items():
-                work += 1
-                if work > 1000000:
-                    return {"status": "UNKNOWN", "code": "TEXT_ALIGNMENT_LIMIT"}
-                if i in optional:
-                    prior, witness = following.get(j, (0, ()))
-                    following[j] = (min(2, prior + count),
-                                    witness if prior else removed + (i,))
-                if j < len(right) and line == right[j]:
-                    prior, witness = following.get(j+1, (0, ()))
-                    following[j+1] = (min(2, prior + count),
-                                      witness if prior else removed)
-            states = following
-            if not states:
-                break
-        count, removed = states.get(len(right), (0, ()))
-        return {"status": ("PASS_SCOPED" if count == 1 else
-                           "UNKNOWN" if count > 1 else "ALERT"),
-                "code": "TEXT_OPTIONAL_REMOVAL_COMPARISON",
-                "removed": sorted(f"line:{i+1}" for i in mandatory | set(removed)) if count == 1 else [],
-                "scope": "exact_remaining_utf8_bytes"}
-    expected = b"".join(line for i, line in enumerate(left) if i not in mandatory)
-    return {"status": "PASS_SCOPED" if expected == after else "ALERT",
+    # Align without assuming the required removals actually happened.
+    # Each original line can be kept or deleted; count distinct alignments.
+    states = {0: (1, ())}
+    work = 0
+    for i, line in enumerate(left):
+        following = {}
+        for j, (count, removed) in states.items():
+            work += 1
+            if work > 1000000:
+                return {"status": "UNKNOWN", "code": "TEXT_ALIGNMENT_LIMIT"}
+            if len(left) - i > len(right) - j:
+                prior, witness = following.get(j, (0, ()))
+                following[j] = (min(2, prior + count),
+                                witness if prior else removed + (i,))
+            if j < len(right) and line == right[j]:
+                prior, witness = following.get(j+1, (0, ()))
+                following[j+1] = (min(2, prior + count),
+                                  witness if prior else removed)
+        states = following
+        if not states:
+            break
+    count, witness = states.get(len(right), (0, ()))
+    if count != 1:
+        return {"status": "UNKNOWN" if count > 1 else "ALERT",
+                "code": "TEXT_REMOVAL_IDENTITY_AMBIGUOUS" if count > 1
+                        else "TEXT_NON_REMOVAL_CHANGE",
+                "removed": [], "scope": "exact_remaining_utf8_bytes"}
+    observed = set(witness)
+    missing = mandatory - observed
+    unauthorized = observed - mandatory - optional
+    return {"status": "ALERT" if missing or unauthorized else "PASS_SCOPED",
             "code": "TEXT_REMOVAL_COMPARISON",
-            "required": sorted(required),
-            "removed": sorted(required) if expected == after else [],
+            "removed": sorted(f"line:{i+1}" for i in observed),
+            "missing_required": sorted(f"line:{i+1}" for i in missing),
+            "unauthorized_removed": sorted(f"line:{i+1}" for i in unauthorized),
             "scope": "exact_remaining_utf8_bytes"}
