@@ -57,3 +57,28 @@ class TextTransformIntegrityTests(unittest.TestCase):
         result = self.compare(b"A\nD\n")
         self.assertEqual("ALERT", result["status"])
         self.assertEqual([], result["removed"])
+
+    def test_partial_required_removals(self):
+        result = self.compare(b"A\nC\n", required=("line:2", "line:3"))
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual(["line:2"], result["removed"])
+        self.assertEqual(["line:3"], result["missing_required"])
+        self.assertEqual([], result["unauthorized_removed"])
+
+    def test_wrong_line_removed(self):
+        result = self.compare(b"B\nC\n")
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual(["line:1"], result["unauthorized_removed"])
+        self.assertEqual(["line:2"], result["missing_required"])
+
+    def test_required_duplicate_identity_ambiguous(self):
+        result = compare_text_removals(
+            before=b"A\nA\n", after=b"A\n", required=("line:1",),
+            permitted=())
+        self.assertEqual("UNKNOWN", result["status"])
+        self.assertEqual([], result["removed"])
+
+    def test_no_execution(self):
+        result = self.compare(b"A\nB\nC\n")
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual(["line:2"], result["missing_required"])
