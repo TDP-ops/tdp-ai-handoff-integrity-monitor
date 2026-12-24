@@ -12,7 +12,7 @@ def _lines(raw):
     ] + ([raw.rsplit(b"\n", 1)[-1]] if raw and not raw.endswith(b"\n") else [])
 
 
-def compare_text_removals(*, before, after, required, permitted):
+def compare_text_removals(*, before, after, required, permitted, protected=()):
     """Exact original line locators; preserve all other bytes and order.
 
     Optional removals are not inferred when duplicate lines make their
@@ -21,13 +21,18 @@ def compare_text_removals(*, before, after, required, permitted):
     try:
         left, right = _lines(before), _lines(after)
         required, permitted = set(required), set(permitted)
-        selectors = required | permitted
+        protected = set(protected)
+        selectors = required | permitted | protected
         if any(not LINE_LOCATOR.fullmatch(s) or len(s) > 13 for s in selectors):
             raise ValueError("Unsupported selector")
         mandatory = {int(s[5:])-1 for s in required}
         optional = {int(s[5:])-1 for s in permitted}
+        protected_indices = {int(s[5:])-1 for s in protected}
     except (ValueError, UnicodeError, TypeError):
         return {"status": "UNKNOWN", "code": "TEXT_CONTENT_NOT_COMPARABLE"}
+    if any(i >= len(left) for i in protected_indices):
+        return {"status": "ALERT", "code": "TEXT_PROTECTED_LINE_ABSENT",
+                "protected_missing_source": sorted(f"line:{i+1}" for i in protected_indices if i >= len(left))}
     if any(i >= len(left) for i in mandatory):
         return {"status": "ALERT", "code": "TEXT_REQUIRED_LINE_ABSENT",
                 "missing_required": sorted(f"line:{i+1}" for i in mandatory if i >= len(left))}
@@ -70,4 +75,5 @@ def compare_text_removals(*, before, after, required, permitted):
             "removed": sorted(f"line:{i+1}" for i in observed),
             "missing_required": sorted(f"line:{i+1}" for i in missing),
             "unauthorized_removed": sorted(f"line:{i+1}" for i in unauthorized),
+            "protected_changed": sorted(f"line:{i+1}" for i in observed & protected_indices),
             "scope": "exact_remaining_utf8_bytes"}
