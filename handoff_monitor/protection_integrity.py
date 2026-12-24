@@ -1,5 +1,10 @@
 """Verify explicit protected CSV columns and JSON object members."""
 import csv
+import re
+import wave
+import zlib
+from .image_structure import png_rgb_pixels
+from .wav_transform_integrity import _samples
 from .csv_transform_integrity import _rows
 from .json_transform_integrity import _parse, _diff
 
@@ -33,6 +38,27 @@ def verify_protected_members(fmt, before, after, protected):
         elif fmt == "json":
             left, right = _parse(before), _parse(after)
             value = _member
+        elif fmt == "png":
+            left, right = png_rgb_pixels(before), png_rgb_pixels(after)
+            def value(raster, key):
+                if not re.fullmatch(r"pixel:(0|[1-9][0-9]*):(0|[1-9][0-9]*)", key):
+                    raise ValueError("Invalid pixel selector")
+                x, y = map(int, key.split(":")[1:])
+                w, h, pixels = raster
+                if x >= w or y >= h:
+                    raise KeyError(key)
+                return list(pixels[y*w+x])
+        elif fmt == "wav":
+            left, right = _samples(before), _samples(after)
+            def value(audio, key):
+                if not re.fullmatch(r"sample:(0|[1-9][0-9]*):(0|[1-9][0-9]*)", key):
+                    raise ValueError("Invalid sample selector")
+                frame, channel = map(int, key.split(":")[1:])
+                (channels, width, rate, count), data = audio
+                if frame >= count or channel >= channels:
+                    raise KeyError(key)
+                offset = (frame*channels+channel)*width
+                return [width, rate, data[offset:offset+width].hex()]
         else:
             raise ValueError("Unsupported protection format")
         absent, changed = [], []
@@ -55,5 +81,5 @@ def verify_protected_members(fmt, before, after, protected):
                 "code": "PROTECTED_MEMBER_COMPARISON",
                 "protected_missing_source": sorted(absent),
                 "protected_changed": sorted(changed)}
-    except (ValueError, UnicodeError, csv.Error, RecursionError, ArithmeticError):
+    except (ValueError, UnicodeError, csv.Error, RecursionError, ArithmeticError, wave.Error, EOFError, zlib.error):
         return {"status": "UNKNOWN", "code": "PROTECTED_MEMBERS_NOT_COMPARABLE"}
