@@ -39,7 +39,7 @@ class TransformationDispatchTests(unittest.TestCase):
 
     def test_unsupported_scope(self):
         for field, value in (("limits", {"max":1}), ("protected", ["Y"])):
-            evidence = self.evidence("csv","remove")
+            evidence = self.evidence("txt","remove")
             evidence["instruction"][field] = value
             self.assertEqual("UNKNOWN", dispatch.compare_captured_transformation(evidence)["status"])
         self.assertEqual("UNKNOWN", dispatch.compare_captured_transformation(
@@ -49,3 +49,24 @@ class TransformationDispatchTests(unittest.TestCase):
         for status in ("ERROR","ALERT","UNKNOWN"):
             evidence = {"status":status,"code":"TEST"}
             self.assertEqual(evidence, dispatch.compare_captured_transformation(evidence))
+
+
+    def test_csv_protection(self):
+        evidence = self.evidence("csv", "remove")
+        evidence["instruction"]["protected"] = ["Y"]
+        evidence["before"]["data"] = b"X,Y\n1,2\n"
+        for output, status in ((b"Y\n2\n", "PASS_SCOPED"),
+                               (b"Y\n3\n", "ALERT"),
+                               (b"Z\n2\n", "ALERT")):
+            evidence["after"]["data"] = output
+            self.assertEqual(status, dispatch.compare_captured_transformation(evidence)["status"])
+
+    def test_json_protected_descendant(self):
+        evidence = self.evidence("json", "remove")
+        evidence["instruction"]["required"] = ["/X"]
+        evidence["instruction"]["protected"] = ["/X/Y"]
+        evidence["before"]["data"] = b'{"X":{"Y":2},"Z":3}'
+        evidence["after"]["data"] = b'{"Z":3}'
+        result = dispatch.compare_captured_transformation(evidence)
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual(["/X/Y"], result["protected_changed"])
