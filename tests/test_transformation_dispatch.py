@@ -221,3 +221,27 @@ class TransformationDispatchTests(unittest.TestCase):
         result = dispatch.compare_captured_transformation(evidence)
         self.assertEqual("ALERT", result["status"])
         self.assertEqual(["object:99:0"], result["protected_missing_source"])
+
+    def test_simultaneous_violations_consolidated(self):
+        evidence = self.evidence("json", "remove")
+        evidence["instruction"]["required"] = ["/X"]
+        evidence["instruction"]["protected"] = ["/Y"]
+        evidence["before"]["data"] = b'{"X":1,"Y":2,"Z":3}'
+        evidence["after"]["data"] = b'{"X":1,"Y":4,"W":5}'
+        result = dispatch.compare_captured_transformation(evidence)
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual([
+            {"status":"ALERT", "selector":"/W", "reasons":["UNAUTHORIZED_ADDITION"]},
+            {"status":"ALERT", "selector":"/X", "reasons":["REQUIRED_CHANGE_MISSING"]},
+            {"status":"ALERT", "selector":"/Y", "reasons":["PROTECTED_MEMBER_CHANGED","UNAUTHORIZED_CHANGE"]},
+            {"status":"ALERT", "selector":"/Z", "reasons":["UNAUTHORIZED_REMOVAL"]},
+        ], result["findings"])
+
+    def test_consolidation_preserves_uncertainty_and_deduplicates(self):
+        from handoff_monitor.transformation_findings import consolidate_findings
+        alert = {"status":"ALERT", "code":"TEST", "protected_changed":["X"]}
+        unknown = {"status":"UNKNOWN", "code":"NOT_COMPARABLE"}
+        self.assertEqual([
+            {"status":"ALERT", "selector":"X", "reasons":["PROTECTED_MEMBER_CHANGED"]},
+            unknown,
+        ], consolidate_findings(alert, alert, unknown))
