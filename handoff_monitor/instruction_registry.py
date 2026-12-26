@@ -377,3 +377,19 @@ class InstructionRegistry:
                 return transition
             self._records[grant_id]["closure"] = snapshot
             return dict(outcome, state="CLOSED")
+
+    def closed_reference(self, *, artifact_id, step_id, handoff_id):
+        """Retrieve a unique closed reference for the exact outgoing boundary."""
+        with self._lock:
+            matches = [
+                record["closure"] for record in self._records.values()
+                if record["state"] == "CLOSED" and "closure" in record
+                and record["context"]["artifact_id"] == artifact_id
+                and record["context"]["step_id"] == step_id
+                and record["closure"]["reference"]["handoff_id"] == handoff_id
+            ]
+            if not matches:
+                return {"status": "UNKNOWN", "code": "CLOSED_REFERENCE_UNAVAILABLE"}
+            if len(matches) != 1:
+                return {"status": "UNKNOWN", "code": "CLOSED_REFERENCE_AMBIGUOUS"}
+            return deepcopy(matches[0])
