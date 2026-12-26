@@ -66,7 +66,8 @@ def compare_captured_transformation(evidence):
     result = comparator(**kwargs)
     if protection is not None and protection["status"] != "VERIFIED":
         # Retain the independent comparison even when protection fails.
-        return {**protection, "transformation_comparison": result,
+        return {**result, **protection, "transformation_comparison": result,
+                "protection_comparison": protection,
                 "status": "ALERT" if "ALERT" in (protection["status"], result.get("status"))
                 else protection["status"]}
     return result
