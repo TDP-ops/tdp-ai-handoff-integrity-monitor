@@ -39,7 +39,7 @@ class TransformationDispatchTests(unittest.TestCase):
 
     def test_unsupported_scope(self):
         for field, value in (("limits", {"max":1}), ("protected", ["Y"])):
-            evidence = self.evidence("sqlite","remove")
+            evidence = self.evidence("docx","replace")
             evidence["instruction"][field] = value
             self.assertEqual("UNKNOWN", dispatch.compare_captured_transformation(evidence)["status"])
         self.assertEqual("UNKNOWN", dispatch.compare_captured_transformation(
@@ -150,3 +150,25 @@ class TransformationDispatchTests(unittest.TestCase):
         result = dispatch.compare_captured_transformation(evidence)
         self.assertEqual("ALERT", result["status"])
         self.assertEqual([PART + "!D1"], result["protected_missing_source"])
+
+    def test_sqlite_protection(self):
+        from test_sqlite_transform_integrity import database, A, B
+        evidence = self.evidence("sqlite", "remove")
+        instruction = evidence["instruction"]
+        instruction["required"] = [A]
+        instruction["protected"] = [B]
+        evidence["before"]["data"] = database([(1,"a"),(2,"b"),(3,"c")])
+        for rows, status in (
+                ([(2,"b"),(3,"c")], "PASS_SCOPED"),
+                ([(2,"changed"),(3,"c")], "ALERT"),
+                ([(3,"c")], "ALERT")):
+            evidence["after"]["data"] = database(rows)
+            result = dispatch.compare_captured_transformation(evidence)
+            self.assertEqual(status, result["status"])
+            if status == "ALERT":
+                self.assertEqual([B], result["protected_changed"])
+        missing = '["items",[["int",9]]]'
+        instruction["protected"] = [missing]
+        result = dispatch.compare_captured_transformation(evidence)
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual([missing], result["protected_missing_source"])
