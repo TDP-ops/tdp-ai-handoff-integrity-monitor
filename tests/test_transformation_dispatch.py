@@ -39,7 +39,7 @@ class TransformationDispatchTests(unittest.TestCase):
 
     def test_unsupported_scope(self):
         for field, value in (("limits", {"max":1}), ("protected", ["Y"])):
-            evidence = self.evidence("docx","replace")
+            evidence = self.evidence("pdf","replace")
             evidence["instruction"][field] = value
             self.assertEqual("UNKNOWN", dispatch.compare_captured_transformation(evidence)["status"])
         self.assertEqual("UNKNOWN", dispatch.compare_captured_transformation(
@@ -168,6 +168,33 @@ class TransformationDispatchTests(unittest.TestCase):
             if status == "ALERT":
                 self.assertEqual([B], result["protected_changed"])
         missing = '["items",[["int",9]]]'
+        instruction["protected"] = [missing]
+        result = dispatch.compare_captured_transformation(evidence)
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual([missing], result["protected_missing_source"])
+
+    def test_docx_protection(self):
+        from test_docx_transform_integrity import document, A, B
+        evidence = self.evidence("docx", "replace")
+        instruction = evidence["instruction"]
+        instruction["required"] = [A]
+        instruction["protected"] = [B]
+        instruction["parameters"]["replacements"] = {A:"new"}
+        evidence["before"]["data"] = document()
+        evidence["after"]["data"] = document(a="new")
+        self.assertEqual("PASS_SCOPED", dispatch.compare_captured_transformation(evidence)["status"])
+        evidence["after"]["data"] = document(a="new", b="changed")
+        result = dispatch.compare_captured_transformation(evidence)
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual([B], result["protected_changed"])
+        instruction["required"] = [B]
+        instruction["protected"] = [A]
+        instruction["parameters"]["replacements"] = {B:"changed"}
+        evidence["after"]["data"] = document(b="changed")
+        self.assertEqual("PASS_SCOPED", dispatch.compare_captured_transformation(evidence)["status"])
+        evidence["after"]["data"] = document(a="new", b="changed")
+        self.assertEqual([A], dispatch.compare_captured_transformation(evidence)["protected_changed"])
+        missing = "body:9/run:0/text:0"
         instruction["protected"] = [missing]
         result = dispatch.compare_captured_transformation(evidence)
         self.assertEqual("ALERT", result["status"])
