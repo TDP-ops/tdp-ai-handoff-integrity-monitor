@@ -1,5 +1,6 @@
 """Verify explicit protected CSV columns and JSON object members."""
 import csv
+from .docx_transform_integrity import _observe as _docx_observe
 import sqlite3
 from .sqlite_transform_integrity import _observe as _sqlite_observe
 import re
@@ -74,6 +75,11 @@ def verify_protected_members(fmt, before, after, protected):
             _, right = _sqlite_observe(after)
             def value(rows, key):
                 return rows[key]
+        elif fmt == "docx":
+            _, left = _docx_observe(before)
+            _, right = _docx_observe(after)
+            def value(nodes, key):
+                return nodes[key]
         else:
             raise ValueError("Unsupported protection format")
         absent, changed = [], []
