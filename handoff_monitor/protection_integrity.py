@@ -1,5 +1,7 @@
 """Verify explicit protected CSV columns and JSON object members."""
 import csv
+import sqlite3
+from .sqlite_transform_integrity import _observe as _sqlite_observe
 import re
 import wave
 import zlib
@@ -67,6 +69,11 @@ def verify_protected_members(fmt, before, after, protected):
             _, right = _observations(after)
             def value(cells, key):
                 return cells[key]
+        elif fmt == "sqlite":
+            _, left = _sqlite_observe(before)
+            _, right = _sqlite_observe(after)
+            def value(rows, key):
+                return rows[key]
         else:
             raise ValueError("Unsupported protection format")
         absent, changed = [], []
@@ -90,5 +97,5 @@ def verify_protected_members(fmt, before, after, protected):
                 "protected_missing_source": sorted(absent),
                 "protected_changed": sorted(changed)}
     except (ValueError, UnicodeError, csv.Error, RecursionError, ArithmeticError, wave.Error, EOFError, zlib.error,
-            ET.ParseError, zipfile.BadZipFile, RuntimeError):
+            ET.ParseError, zipfile.BadZipFile, RuntimeError, sqlite3.Error, AttributeError):
         return {"status": "UNKNOWN", "code": "PROTECTED_MEMBERS_NOT_COMPARABLE"}
