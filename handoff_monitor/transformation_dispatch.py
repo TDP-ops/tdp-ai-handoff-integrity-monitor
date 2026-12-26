@@ -44,6 +44,7 @@ def compare_captured_transformation(evidence):
         return {"status": "UNKNOWN", "code": "SIGNED_PARAMETERS_OR_LIMITS_UNSUPPORTED"}
     # Protected selectors are disjoint by signature validation. Nested
     # selectors require additional ancestor/descendant checks before use.
+    protection = None
     protected = instruction["protected"]
     if protected and params["format"] != "txt":
         if params["format"] not in ("csv", "json", "png", "wav", "xlsx", "sqlite", "docx", "pdf"):
@@ -52,8 +53,6 @@ def compare_captured_transformation(evidence):
         protection = verify_protected_members(
             params["format"], evidence["before"]["data"],
             evidence["after"]["data"], protected)
-        if protection["status"] != "VERIFIED":
-            return protection
     kwargs = dict(before=evidence["before"]["data"],
                   after=evidence["after"]["data"],
                   required=instruction["required"],
@@ -64,4 +63,10 @@ def compare_captured_transformation(evidence):
         if not isinstance(params["replacements"], dict):
             return {"status": "ALERT", "code": "INVALID_SIGNED_REPLACEMENTS"}
         kwargs["replacements"] = params["replacements"]
-    return comparator(**kwargs)
+    result = comparator(**kwargs)
+    if protection is not None and protection["status"] != "VERIFIED":
+        # Retain the independent comparison even when protection fails.
+        return {**protection, "transformation_comparison": result,
+                "status": "ALERT" if "ALERT" in (protection["status"], result.get("status"))
+                else protection["status"]}
+    return result
