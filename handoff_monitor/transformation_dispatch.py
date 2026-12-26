@@ -1,4 +1,5 @@
 """Dispatch only explicitly supported signed transformation contracts."""
+from .transformation_findings import consolidate_findings
 from .csv_transform_integrity import compare_csv_removals
 from .json_transform_integrity import compare_json_removals
 from .text_transform_integrity import compare_text_removals
@@ -64,10 +65,12 @@ def compare_captured_transformation(evidence):
             return {"status": "ALERT", "code": "INVALID_SIGNED_REPLACEMENTS"}
         kwargs["replacements"] = params["replacements"]
     result = comparator(**kwargs)
+    findings = consolidate_findings(result, protection)
     if protection is not None and protection["status"] != "VERIFIED":
         # Retain the independent comparison even when protection fails.
-        return {**result, **protection, "transformation_comparison": result,
+        return {**result, **protection, "findings": findings,
+                "transformation_comparison": result,
                 "protection_comparison": protection,
                 "status": "ALERT" if "ALERT" in (protection["status"], result.get("status"))
                 else protection["status"]}
-    return result
+    return {**result, "findings": findings}
