@@ -335,3 +335,27 @@ class InstructionRegistry:
             return dict(outcome, grant_id=grant_id,
                         before_sha256=evidence["before"]["content_sha256"],
                         after_sha256=evidence["after"]["content_sha256"])
+
+    def validated_reference(self, grant_id):
+        """Derive a scoped reference only from independently verified captures.
+
+        This does not close the instruction or certify the entire journey.
+        """
+        with self._lock:
+            outcome = self.verify_transformation(grant_id)
+            if outcome["status"] != "PASS_SCOPED":
+                return outcome
+            record = self._records[grant_id]
+            after = record["after_capture"]
+            dispatch = after["dispatch"]
+            reference = {
+                "run_id": record["context"]["run_id"],
+                "artifact_id": record["context"]["artifact_id"],
+                "step_id": record["context"]["step_id"],
+                "handoff_id": dispatch["handoff_id"],
+                "content_sha256": after["content_sha256"],
+                "size_bytes": after["size_bytes"],
+            }
+            return {"status": "VERIFIED", "code": "SCOPED_REFERENCE_VALIDATED",
+                    "grant_id": grant_id, "reference": reference,
+                    "comparison": outcome}
