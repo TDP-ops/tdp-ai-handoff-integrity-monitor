@@ -127,3 +127,26 @@ class TransformationDispatchTests(unittest.TestCase):
         self.assertEqual(["sample:1:0"], result["protected_changed"])
         evidence["instruction"]["protected"] = ["sample:9:0"]
         self.assertEqual(["sample:9:0"], dispatch.compare_captured_transformation(evidence)["protected_missing_source"])
+
+    def test_xlsx_protection(self):
+        from test_xlsx_transform_integrity import workbook, A, B, PART
+        evidence = self.evidence("xlsx", "replace")
+        instruction = evidence["instruction"]
+        instruction["required"] = [A]
+        instruction["protected"] = [B, PART + "!C1"]
+        instruction["parameters"]["replacements"] = {A:["n","4"]}
+        evidence["before"]["data"] = workbook()
+        for output, status, changed in (
+                (workbook(a="4"), "PASS_SCOPED", None),
+                (workbook(a="4", b="6"), "ALERT", [B]),
+                (workbook(a="4", formula="A1-B1"), "ALERT", [PART + "!C1"])):
+            evidence["after"]["data"] = output
+            result = dispatch.compare_captured_transformation(evidence)
+            self.assertEqual(status, result["status"])
+            if changed is not None:
+                self.assertEqual(changed, result["protected_changed"])
+        instruction["protected"] = [PART + "!D1"]
+        evidence["after"]["data"] = workbook(a="4")
+        result = dispatch.compare_captured_transformation(evidence)
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual([PART + "!D1"], result["protected_missing_source"])
