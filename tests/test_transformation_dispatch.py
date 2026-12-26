@@ -35,7 +35,7 @@ class TransformationDispatchTests(unittest.TestCase):
                                     required=["X"], permitted=[])
                     if op == "replace":
                         expected["replacements"] = {"X":"value"}
-                    self.assertEqual(expected,result)
+                    self.assertEqual({**expected, "findings": []}, result)
 
     def test_unsupported_scope(self):
         for field, value in (("limits", {"max":1}),):
