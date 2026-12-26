@@ -1,5 +1,6 @@
 """Verify explicit protected CSV columns and JSON object members."""
 import csv
+from .pdf_transform_integrity import _observe as _pdf_observe
 from .docx_transform_integrity import _observe as _docx_observe
 import sqlite3
 from .sqlite_transform_integrity import _observe as _sqlite_observe
@@ -80,6 +81,13 @@ def verify_protected_members(fmt, before, after, protected):
             _, right = _docx_observe(after)
             def value(nodes, key):
                 return nodes[key]
+        elif fmt == "pdf":
+            left, right = _pdf_observe(before), _pdf_observe(after)
+            def value(observation, key):
+                _, fixed, streams = observation
+                if key in streams:
+                    return ["stream", fixed[key].hex(), streams[key]]
+                return ["object", fixed[key].hex()]
         else:
             raise ValueError("Unsupported protection format")
         absent, changed = [], []
@@ -103,5 +111,5 @@ def verify_protected_members(fmt, before, after, protected):
                 "protected_missing_source": sorted(absent),
                 "protected_changed": sorted(changed)}
     except (ValueError, UnicodeError, csv.Error, RecursionError, ArithmeticError, wave.Error, EOFError, zlib.error,
-            ET.ParseError, zipfile.BadZipFile, RuntimeError, sqlite3.Error, AttributeError):
+            ET.ParseError, zipfile.BadZipFile, RuntimeError, sqlite3.Error, AttributeError, TypeError):
         return {"status": "UNKNOWN", "code": "PROTECTED_MEMBERS_NOT_COMPARABLE"}
