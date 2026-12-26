@@ -9,7 +9,7 @@ from .format_handoff import compare_handoff_with_format_health
 from .core import finding
 
 
-def _compare_collected_boundary(previous, following, transfers):
+def _compare_collected_boundary(previous, following, transfers, instruction_registry=None):
     """Compare authenticated observations across one intermediate step."""
     left = previous["received"]
     right = following["sent"]
@@ -34,6 +34,13 @@ def _compare_collected_boundary(previous, following, transfers):
                 entry = {"status": "ALERT", "code": "INTERHOP_BYTES_MISMATCH"}
             else:
                 entry = {"status": "VERIFIED", "code": "INTERHOP_OBSERVATIONS_MATCH"}
+        if (instruction_registry is not None
+                and entry["code"] == "INTERHOP_TRANSFORMATION_UNVERIFIED"):
+            check = instruction_registry.verify_closed_boundary(
+                artifact_id=aid, step_id=right["from_step"],
+                handoff_id=right["handoff_id"], incoming=before, outgoing=after)
+            if check["code"] != "CLOSED_REFERENCE_UNAVAILABLE":
+                entry = check
         results[aid] = entry
     return results
 
@@ -57,7 +64,8 @@ def compare_journey_complete_validated(
         plan, handoffs, *, file_evidence=None,
         outcome_reports_by_handoff=None, receiver_registry=None,
         receiver_ids_by_handoff=None, transfer_evidence_by_handoff=None,
-        transfer_registry=None, sender_ids_by_handoff=None, collected_transfer=False):
+        transfer_registry=None, sender_ids_by_handoff=None, collected_transfer=False,
+        instruction_registry=None):
     """Combine strict journey checks with supported local format checks per hop.
 
     file_evidence maps handoff_id -> {"sender_files": ..., "receiver_files": ...}.
@@ -159,7 +167,8 @@ def compare_journey_complete_validated(
                 result["transfer_continuity_results"] = [
                     {"incoming_handoff_id": previous["sent"]["handoff_id"],
                      "outgoing_handoff_id": following["sent"]["handoff_id"],
-                     "artifacts": _compare_collected_boundary(previous, following, transfers)}
+                     "artifacts": _compare_collected_boundary(previous, following, transfers,
+                                                               instruction_registry)}
                     for previous, following in boundaries]
                 continuity = result["transfer_continuity_results"]
                 boundary_statuses = []
