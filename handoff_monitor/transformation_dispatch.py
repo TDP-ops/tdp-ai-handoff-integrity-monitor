@@ -46,7 +46,7 @@ def compare_captured_transformation(evidence):
     # selectors require additional ancestor/descendant checks before use.
     protected = instruction["protected"]
     if protected and params["format"] != "txt":
-        if params["format"] not in ("csv", "json", "png", "wav", "xlsx", "sqlite", "docx"):
+        if params["format"] not in ("csv", "json", "png", "wav", "xlsx", "sqlite", "docx", "pdf"):
             return {"status": "UNKNOWN", "code": "EXPLICIT_PROTECTION_NOT_YET_SUPPORTED"}
         from .protection_integrity import verify_protected_members
         protection = verify_protected_members(
