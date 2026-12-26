@@ -38,7 +38,7 @@ class TransformationDispatchTests(unittest.TestCase):
                     self.assertEqual(expected,result)
 
     def test_unsupported_scope(self):
-        for field, value in (("limits", {"max":1}), ("protected", ["Y"])):
+        for field, value in (("limits", {"max":1}),):
             evidence = self.evidence("pdf","replace")
             evidence["instruction"][field] = value
             self.assertEqual("UNKNOWN", dispatch.compare_captured_transformation(evidence)["status"])
@@ -199,3 +199,25 @@ class TransformationDispatchTests(unittest.TestCase):
         result = dispatch.compare_captured_transformation(evidence)
         self.assertEqual("ALERT", result["status"])
         self.assertEqual([missing], result["protected_missing_source"])
+
+    def test_pdf_protection(self):
+        from test_pdf_transform_integrity import pdf, digest, A, B, NEW, OTHER
+        evidence = self.evidence("pdf", "replace")
+        instruction = evidence["instruction"]
+        instruction["required"] = [A]
+        instruction["parameters"]["replacements"] = {A:digest(NEW)}
+        instruction["protected"] = [B, "object:3:0"]
+        evidence["before"]["data"] = pdf()
+        for output, status, changed in (
+                (pdf(a=NEW), "PASS_SCOPED", None),
+                (pdf(a=NEW, b=OTHER), "ALERT", [B]),
+                (pdf(a=NEW, width=200), "ALERT", ["object:3:0"])):
+            evidence["after"]["data"] = output
+            result = dispatch.compare_captured_transformation(evidence)
+            self.assertEqual(status, result["status"])
+            if changed is not None:
+                self.assertEqual(changed, result["protected_changed"])
+        instruction["protected"] = ["object:99:0"]
+        result = dispatch.compare_captured_transformation(evidence)
+        self.assertEqual("ALERT", result["status"])
+        self.assertEqual(["object:99:0"], result["protected_missing_source"])
