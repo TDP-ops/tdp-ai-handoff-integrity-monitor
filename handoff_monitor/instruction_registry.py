@@ -359,3 +359,21 @@ class InstructionRegistry:
             return {"status": "VERIFIED", "code": "SCOPED_REFERENCE_VALIDATED",
                     "grant_id": grant_id, "reference": reference,
                     "comparison": outcome}
+
+    def close_verified(self, grant_id):
+        """Atomically close a verified instruction and retain its audit reference.
+
+        Failed or indeterminate comparisons never close the instruction.
+        Closure prevents reuse within this registry's run and lifetime.
+        """
+        with self._lock:
+            outcome = self.validated_reference(grant_id)
+            if outcome["status"] != "VERIFIED":
+                return outcome
+            snapshot = deepcopy(outcome)
+            transition = self._transition(
+                grant_id, previous="EXECUTING", following="CLOSED")
+            if transition["status"] != "TRANSITIONED":
+                return transition
+            self._records[grant_id]["closure"] = snapshot
+            return dict(outcome, state="CLOSED")
