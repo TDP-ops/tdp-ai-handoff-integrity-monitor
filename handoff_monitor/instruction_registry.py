@@ -393,3 +393,31 @@ class InstructionRegistry:
             if len(matches) != 1:
                 return {"status": "UNKNOWN", "code": "CLOSED_REFERENCE_AMBIGUOUS"}
             return deepcopy(matches[0])
+
+    def verify_closed_boundary(self, *, artifact_id, step_id, handoff_id,
+                               incoming, outgoing):
+        """Match both authenticated observations to the exact closed captures."""
+        with self._lock:
+            closure = self.closed_reference(artifact_id=artifact_id,
+                                            step_id=step_id, handoff_id=handoff_id)
+            if closure["status"] != "VERIFIED":
+                return closure
+            for observation in (incoming, outgoing):
+                if observation.get("status") in ("ALERT", "ERROR"):
+                    return {"status": observation["status"], "code": observation["code"]}
+                if (observation.get("scope") != "collected_dispatch_and_arrival"
+                        or observation.get("status") != "VERIFIED"):
+                    return {"status": "UNKNOWN", "code": "CLOSED_BOUNDARY_EVIDENCE_UNVERIFIED"}
+            record = self._records[closure["grant_id"]]
+            arrival = incoming["checks"]["arrival"]["arrival"]["body"]
+            dispatch = outgoing["checks"]["dispatch"]["dispatch"]["body"]
+            received = outgoing["checks"]["arrival"]["arrival"]["body"]
+            if (arrival != record["before_capture"]["arrival"]
+                    or dispatch != record["after_capture"]["dispatch"]):
+                return {"status": "ALERT", "code": "CLOSED_BOUNDARY_CAPTURE_MISMATCH"}
+            reference = closure["reference"]
+            if any(received.get(key) != reference[key] for key in
+                   ("run_id", "artifact_id", "handoff_id", "content_sha256", "size_bytes")):
+                return {"status": "ALERT", "code": "CLOSED_REFERENCE_MISMATCH"}
+            return {"status": "VERIFIED", "code": "CLOSED_BOUNDARY_REFERENCE_MATCH",
+                    "grant_id": closure["grant_id"], "reference": reference}
