@@ -214,7 +214,10 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
             plan, handoffs, file_evidence=evidence, transfer_registry=registry,
             sender_ids_by_handoff=sender_ids_by_handoff,
             receiver_ids_by_handoff=receiver_ids_by_handoff,
-            collected_transfer=collected)
+            collected_transfer=collected,
+            **({"instruction_registry": instruction_registry}
+               if collected and isinstance(instruction_registry, InstructionRegistry)
+               and instruction_registry._run_id == plan["run_id"] else {}))
 
     single = (len(handoffs) == 1 and plan.get("journey_mode", "linear") == "linear"
               and len(plan["steps"]) == 2)
