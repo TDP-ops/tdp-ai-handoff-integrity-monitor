@@ -115,6 +115,38 @@ class InstructionRegistry:
                 and record["context"]["artifact_id"] == artifact_id
             ]
 
+    def protection_before_step(self, *, artifact_id, step_id, plan):
+        """Return instructions whose target is strictly downstream of this step.
+
+        Historical protection is independent of the current instruction state.
+        Use declared directed contract reachability, not list ordering.
+        """
+        with self._lock:
+            if plan.get("run_id") != self._run_id:
+                raise ValueError("Protection plan run mismatch")
+            successors = {}
+            for contract in plan["contracts"]:
+                successors.setdefault(contract["from_step"], set()).add(
+                    contract["to_step"])
+            reachable = set()
+            remaining = list(successors.get(step_id, ()))
+            while remaining:
+                following = remaining.pop()
+                if following in reachable:
+                    continue
+                reachable.add(following)
+                remaining.extend(successors.get(following, ()))
+            if step_id in reachable:
+                raise ValueError("Cyclic protection plan")
+            return [
+                {"grant_id": grant_id,
+                 "step_id": record["context"]["step_id"],
+                 "agent_id": record["grant"]["body"]["instruction"]["agent_id"]}
+                for grant_id, record in self._records.items()
+                if record["context"]["artifact_id"] == artifact_id
+                and record["context"]["step_id"] in reachable
+            ]
+
     def verify_pending_integrity(self, *, artifact_id, before_path, after_path):
         """Compare actual bytes while a signed instruction is pending.
 
