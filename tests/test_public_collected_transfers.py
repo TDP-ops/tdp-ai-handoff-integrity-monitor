@@ -7,18 +7,20 @@ from handoff_monitor import verify_collected_transfers
 class PublicCollectedTransferTests(unittest.TestCase):
     def evaluate(self, *, count=1, evidence=None, collection=None, baseline="UNKNOWN", final="UNKNOWN", policy_events=(), final_evidence=None, **policy_kwargs):
         plan = {"run_id": "R", "steps": ["A", "B"] if count == 1 else ["A", "B", "C"]}
+        plan["contracts"] = [dict(from_step=left, to_step=right)
+                             for left, right in zip(plan["steps"], plan["steps"][1:])]
         hops = []
         for i in range(count):
             sent = dict(run_id="R", handoff_id="H"+str(i), contract_id="C",
-                        contract_version="1", from_step="A", to_step="B",
+                        contract_version="1", from_step=plan["steps"][i], to_step=plan["steps"][i+1],
                         event_id="E"+str(i), manifest_role="sent",
                         artifacts=[dict(artifact_id="X", artifact_version_id="V",
                                         content_sha256="a"*64, size_bytes=1)])
             if i in policy_events:
                 sent["lifecycle_events"] = [{"event_type": "modified", "event_id": "M"}]
             hops.append(dict(sent=sent, received={}))
-        identities = {hop["sent"]["handoff_id"]: "A" for hop in hops}
-        receivers = {key: "B" for key in identities}
+        identities = {hop["sent"]["handoff_id"]: hop["sent"]["from_step"] for hop in hops}
+        receivers = {hop["sent"]["handoff_id"]: hop["sent"]["to_step"] for hop in hops}
         validator = Mock()
         validator.is_valid.return_value = True
         collector = Mock()
@@ -146,10 +148,20 @@ class PublicCollectedTransferTests(unittest.TestCase):
 
     def test_pending_protection_public_verdict(self):
         from test_instruction_registry import InstructionRegistryTests
+        from handoff_monitor.policy_evidence import sign_policy_grant
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
         fixture = InstructionRegistryTests()
         fixture.setUp()
-        self.assertEqual("REGISTERED", fixture.registry.register(
-            fixture.grant, **fixture.trust)["status"])
+        key = Ed25519PrivateKey.generate()
+        expected = dict(fixture.expected, step_id="C", handoff_id="H1")
+        instruction = dict(fixture.grant["body"]["instruction"], agent_id="C")
+        grant = sign_policy_grant(private_key=key, issuer_id="I", key_id="K",
+                                  **expected, instruction=instruction)
+        trust = dict(fixture.trust, expected=expected, trusted_issuer_keys={
+            ("I", "K"): key.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw)})
+        self.assertEqual("REGISTERED", fixture.registry.register(grant, **trust)["status"])
 
         def observation(sender, receiver, digest, version):
             body = dict(run_id="R", artifact_id="X", content_sha256=digest,
