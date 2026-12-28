@@ -202,10 +202,12 @@ class InstructionRegistry:
                     "artifact_id": artifact_id,
                     "grant_ids": [item["grant_id"] for item in pending]}
 
-    def verify_pending_boundary(self, *, artifact_id, incoming, outgoing):
+    def verify_pending_boundary(self, *, artifact_id, incoming, outgoing, plan=None, step_id=None):
         """Compare verified arrival and next dispatch at an intermediate step."""
         with self._lock:
-            pending = self.pending_protection(artifact_id=artifact_id)
+            pending = (self.pending_protection(artifact_id=artifact_id)
+                       if plan is None else self.protection_before_step(
+                           artifact_id=artifact_id, step_id=step_id, plan=plan))
             if not pending:
                 return {"status": "NOT_APPLICABLE"}
             for outcome in (incoming, outgoing):
@@ -219,6 +221,7 @@ class InstructionRegistry:
                     or dispatch["run_id"] != self._run_id
                     or arrival["artifact_id"] != artifact_id
                     or dispatch["artifact_id"] != artifact_id
+                    or (plan is not None and arrival["to_step"] != step_id)
                     or arrival["to_step"] != dispatch["from_step"]
                     or arrival["receiver_id"] != dispatch["sender_id"]):
                 return {"status": "ALERT", "code": "PENDING_BOUNDARY_CONTEXT_MISMATCH"}
