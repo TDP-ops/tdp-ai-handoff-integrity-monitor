@@ -714,3 +714,86 @@ class InstructionRegistryTests(unittest.TestCase):
                 else:
                     self.assertEqual("ALERT", closure["status"])
                     self.assertEqual("EXECUTING", registry.get(gid)["state"])
+
+    def test_sqlite_signed_instruction_with_collected_captures(self):
+        import hashlib
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from scripts.compare_lot4_enriched_unknowns import (
+            prepare_authenticated_replay, prepare_reception_format_case)
+        from handoff_monitor import verify_collected_transfers
+
+        from test_sqlite_transform_integrity import database, A, B
+
+        for output, expected_status in (
+                (database([(2,"b"),(3,"c")]), "PASS_SCOPED"),
+                (database([(1,"a"),(2,"b"),(3,"c")]), "ALERT"),
+                (database([(2,"changed"),(3,"c")]), "ALERT")):
+            with self.subTest(output=output), TemporaryDirectory() as folder:
+                root = Path(folder)
+
+                def collect(directory, raw, outgoing=False):
+                    directory.mkdir()
+                    plan, sent, received, files, _ = prepare_reception_format_case(
+                        "sqlite_receiver_missing", directory)
+                    if outgoing:
+                        plan["steps"] = ["B", "C"]
+                        plan["contracts"][0].update(from_step="B", to_step="C")
+                        for manifest in (sent, received):
+                            manifest.update(from_step="B", to_step="C")
+                    aid = sent["artifacts"][0]["artifact_id"]
+                    hid = sent["handoff_id"]
+                    files[aid].write_bytes(raw)
+                    for manifest in (sent, received):
+                        artifact = manifest["artifacts"][0]
+                        artifact.update(content_sha256=hashlib.sha256(raw).hexdigest(),
+                                        size_bytes=len(raw), checks={"exact_bytes": True})
+                    hops = [{"sent": sent, "received": received}]
+                    config = prepare_authenticated_replay(
+                        plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
+                        directory)
+                    result = verify_collected_transfers(
+                        plan, hops, **config,
+                        file_evidence={hid: {"sender_files": files}})
+                    observation = result["transfer_result"]["artifacts"][aid]
+                    self.assertEqual("VERIFIED", observation["status"], result)
+                    return plan, sent, files[aid], observation
+
+                plan, sent, before, incoming = collect(root / "incoming", database([(1,"a"),(2,"b"),(3,"c")]))
+                expected = dict(self.expected, **{k: sent[k] for k in (
+                    "run_id", "handoff_id", "contract_id", "contract_version")},
+                    artifact_id=sent["artifacts"][0]["artifact_id"], step_id=sent["to_step"])
+                key = Ed25519PrivateKey.generate()
+                trust = dict(self.trust, expected=expected, trusted_issuer_keys={
+                    ("I", "K"): key.public_key().public_bytes(
+                        serialization.Encoding.Raw, serialization.PublicFormat.Raw)})
+                instruction = dict(agent_id=sent["to_step"], operation="remove",
+                                   parameters={"transform_id": "REMOVE", "format": "sqlite"},
+                                   limits={}, required=[A], permitted=[], protected=[B])
+                grant = sign_policy_grant(private_key=key, issuer_id="I", key_id="K",
+                                          **expected, instruction=instruction)
+                registry = InstructionRegistry(expected["run_id"])
+                gid = grant["body"]["grant_id"]
+                self.assertEqual("REGISTERED", registry.register(grant, **trust)["status"])
+                self.assertEqual("CAPTURED", registry.capture_before(
+                    gid, source_file=before, incoming=incoming)["status"])
+                plan["contracts"][0].update(allowed_lifecycle_events=["modified"],
+                                            allowed_transforms=["REMOVE"])
+                action = {k: expected[k] for k in (
+                    "step_id", "artifact_id", "event_type", "event_id", "policy_ref")}
+                action.update(transform_id="REMOVE", instruction=instruction)
+                self.assertEqual("ALLOW", registry.activate(
+                    gid, plan=plan, handoff=sent, action=action,
+                    expected_agent_id=instruction["agent_id"],
+                    **{k: v for k, v in trust.items() if k != "expected"})["decision"])
+                _, _, after, outgoing = collect(root / "outgoing", output, outgoing=True)
+                self.assertEqual("CAPTURED", registry.capture_after(
+                    gid, result_file=after, outgoing=outgoing)["status"])
+                result = registry.verify_transformation(gid)
+                self.assertEqual(expected_status, result["status"], result)
+                closure = registry.close_verified(gid)
+                if expected_status == "PASS_SCOPED":
+                    self.assertEqual("CLOSED", closure["state"])
+                else:
+                    self.assertEqual("ALERT", closure["status"])
+                    self.assertEqual("EXECUTING", registry.get(gid)["state"])
