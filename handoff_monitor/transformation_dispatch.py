@@ -68,9 +68,11 @@ def compare_captured_transformation(evidence):
     findings = consolidate_findings(result, protection)
     if protection is not None and protection["status"] != "VERIFIED":
         # Retain the independent comparison even when protection fails.
+        statuses = (result["status"], protection["status"])
+        status = ("ALERT" if "ALERT" in statuses else
+                  "ERROR" if "ERROR" in statuses else "UNKNOWN")
         return {**result, **protection, "findings": findings,
                 "transformation_comparison": result,
                 "protection_comparison": protection,
-                "status": "ALERT" if "ALERT" in (protection["status"], result.get("status"))
-                else protection["status"]}
+                "status": status}
     return {**result, "findings": findings}
