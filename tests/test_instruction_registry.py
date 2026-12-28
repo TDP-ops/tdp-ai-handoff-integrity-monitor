@@ -268,3 +268,40 @@ class InstructionRegistryTests(unittest.TestCase):
         self.assertEqual(error, self.registry.verify_pending_boundary(
             artifact_id="X", incoming=error, outgoing={}))
         self.assertEqual("PENDING", self.registry.get(self.gid)["state"])
+
+    def test_csv_authenticated_transfer_observation(self):
+        import hashlib
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from scripts.compare_lot4_enriched_unknowns import (
+            prepare_authenticated_replay, prepare_reception_format_case)
+        from handoff_monitor import verify_collected_transfers
+
+        with TemporaryDirectory() as folder:
+            plan, sent, received, sender_files, receiver_files = (
+                prepare_reception_format_case("csv_receiver_missing", folder))
+            hid = sent["handoff_id"]
+            transfers = {}
+            for artifact in sent["artifacts"]:
+                aid = artifact["artifact_id"]
+                raw = sender_files[aid].read_bytes()
+                for manifest in (sent, received):
+                    for item in manifest["artifacts"]:
+                        if item["artifact_id"] == aid:
+                            item["content_sha256"] = hashlib.sha256(raw).hexdigest()
+                            item["size_bytes"] = len(raw)
+                transfers[(hid, aid)] = (
+                    sender_files[aid], lambda buffer: buffer[0] if buffer else None)
+            handoffs = [{"sent": sent, "received": received}]
+            config = prepare_authenticated_replay(plan, handoffs, transfers, folder)
+            result = verify_collected_transfers(
+                plan, handoffs, **config,
+                file_evidence={hid: {"sender_files": sender_files,
+                                     "receiver_files": receiver_files}})
+            self.assertEqual("PASS", result["verdict"], result)
+            for aid in sender_files:
+                observation = result["transfer_result"]["artifacts"][aid]
+                self.assertEqual("VERIFIED", observation["status"])
+                self.assertEqual("collected_dispatch_and_arrival", observation["scope"])
+                self.assertEqual(hashlib.sha256(sender_files[aid].read_bytes()).hexdigest(),
+                                 observation["checks"]["arrival"]["arrival"]["body"]["content_sha256"])
