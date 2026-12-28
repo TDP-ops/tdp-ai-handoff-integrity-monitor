@@ -177,12 +177,14 @@ def compare_journey_complete_validated(
                                          for entry in boundary["artifacts"].values()]
                     boundary["status"] = (
                         "ALERT" if "ALERT" in artifact_statuses else
+                        "ERROR" if "ERROR" in artifact_statuses else
                         "VERIFIED" if artifact_statuses and all(
                             status == "VERIFIED" for status in artifact_statuses)
                         else "UNKNOWN")
                     boundary_statuses.append(boundary["status"])
                 result["transfer_continuity_status"] = (
                     "ALERT" if "ALERT" in boundary_statuses else
+                    "ERROR" if "ERROR" in boundary_statuses else
                     "NOT_APPLICABLE" if not boundary_statuses else
                     "VERIFIED" if all(status == "VERIFIED"
                                       for status in boundary_statuses)
@@ -193,7 +195,12 @@ def compare_journey_complete_validated(
                 "UNKNOWN" if not statuses or "UNKNOWN" in statuses else "VERIFIED")
             for boundary in result.get("transfer_continuity_results", []):
                 for aid, entry in boundary["artifacts"].items():
-                    if entry["status"] in ("ALERT", "UNKNOWN"):
+                    if entry["status"] == "ERROR":
+                        result.setdefault("technical_errors", []).append(dict(
+                            entry, artifact_id=aid,
+                            incoming_handoff_id=boundary["incoming_handoff_id"],
+                            outgoing_handoff_id=boundary["outgoing_handoff_id"]))
+                    elif entry["status"] in ("ALERT", "UNKNOWN"):
                         issue = finding(entry["code"], entry["status"], aid,
                                         "Authenticated interhop continuity mismatch"
                                         if entry["status"] == "ALERT" else
@@ -205,6 +212,8 @@ def compare_journey_complete_validated(
                     or result.get("transfer_continuity_status") == "ALERT"
                     or any(edge["verdict"] == "ALERT" for edge in enhanced)):
                 result["verdict"] = "ALERT"
+            elif result.get("transfer_continuity_status") == "ERROR":
+                result["verdict"] = "ERROR"
             elif (result["transfer_journey_status"] == "UNKNOWN"
                   or result.get("transfer_continuity_status") == "UNKNOWN"):
                 result["verdict"] = "UNKNOWN"
