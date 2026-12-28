@@ -253,6 +253,35 @@ class InstructionRegistry:
                 return dict(transition, decision="BLOCK")
             return dict(outcome, state="EXECUTING")
 
+    def capture_authorized_input(self, grant_id, *, source_file, incoming,
+                                 plan, handoff, action, expected_agent_id,
+                                 trusted_issuer_keys, issuer_policy_scope,
+                                 revoked_policy_refs, revoked_issuer_keys):
+        """Trusted execution boundary: capture input and activate before dispatch.
+
+        This must be invoked before the operation, not by retrospective replay.
+        A failed authorization or capture never activates the instruction.
+        """
+        with self._lock:
+            policy = dict(plan=plan, handoff=handoff, action=action,
+                          expected_agent_id=expected_agent_id,
+                          trusted_issuer_keys=trusted_issuer_keys,
+                          issuer_policy_scope=issuer_policy_scope,
+                          revoked_policy_refs=revoked_policy_refs,
+                          revoked_issuer_keys=revoked_issuer_keys)
+            decision = self.authorize_pending(grant_id, **policy)
+            if decision["decision"] != "ALLOW":
+                return decision
+            capture = self.capture_before(grant_id, source_file=source_file,
+                                          incoming=incoming)
+            if capture["status"] != "CAPTURED":
+                return dict(capture, decision="BLOCK")
+            decision = self.activate(grant_id, **policy)
+            if decision["decision"] != "ALLOW":
+                self._records[grant_id].pop("before_capture", None)
+                return decision
+            return dict(decision, capture=capture)
+
     def capture_before(self, grant_id, *, source_file, incoming):
         """Retain immutable input bytes matching a verified arrival.
 
