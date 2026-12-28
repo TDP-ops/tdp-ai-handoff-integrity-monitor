@@ -179,8 +179,8 @@ class InstructionRegistry:
             for outcome in (incoming, outgoing):
                 if (outcome.get("scope") != "collected_dispatch_and_arrival"
                         or outcome.get("status") != "VERIFIED"):
-                    return {"status": "ALERT" if outcome.get("status") == "ALERT"
-                            else "UNKNOWN", "code": "PENDING_BOUNDARY_EVIDENCE_UNVERIFIED"}
+                    return {"status": outcome.get("status") if outcome.get("status") in ("ALERT", "ERROR")
+                        else "UNKNOWN", "code": outcome.get("code", "PENDING_BOUNDARY_EVIDENCE_UNVERIFIED")}
             arrival = incoming["checks"]["arrival"]["arrival"]["body"]
             dispatch = outgoing["checks"]["dispatch"]["dispatch"]["body"]
             if (arrival["run_id"] != self._run_id
@@ -235,7 +235,8 @@ class InstructionRegistry:
                 return {"status": "ALERT", "code": "BEFORE_CAPTURE_ALREADY_EXISTS"}
             if (incoming.get("scope") != "collected_dispatch_and_arrival"
                     or incoming.get("status") != "VERIFIED"):
-                return {"status": "UNKNOWN", "code": "BEFORE_ARRIVAL_UNVERIFIED"}
+                return {"status": incoming.get("status") if incoming.get("status") in ("ALERT", "ERROR")
+                        else "UNKNOWN", "code": incoming.get("code", "BEFORE_ARRIVAL_UNVERIFIED")}
             body = incoming["checks"]["arrival"]["arrival"]["body"]
             context = record["context"]
             for field in ("run_id", "handoff_id", "contract_id",
@@ -277,8 +278,8 @@ class InstructionRegistry:
                 return {"status": "ALERT", "code": "AFTER_CAPTURE_ALREADY_EXISTS"}
             if (outgoing.get("scope") != "collected_dispatch_and_arrival"
                     or outgoing.get("status") != "VERIFIED"):
-                return {"status": "ALERT" if outgoing.get("status") == "ALERT"
-                        else "UNKNOWN", "code": "AFTER_DISPATCH_UNVERIFIED"}
+                return {"status": outgoing.get("status") if outgoing.get("status") in ("ALERT", "ERROR")
+                        else "UNKNOWN", "code": outgoing.get("code", "AFTER_DISPATCH_UNVERIFIED")}
             body = outgoing["checks"]["dispatch"]["dispatch"]["body"]
             context = record["context"]
             before = record["before_capture"]["arrival"]
