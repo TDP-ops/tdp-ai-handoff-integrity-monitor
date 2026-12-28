@@ -224,3 +224,28 @@ class InstructionRegistryTests(unittest.TestCase):
                 result = registry.verify_transformation(gid)
                 self.assertEqual(expected_status, result["status"])
                 self.assertEqual("EXECUTING", registry.get(gid)["state"])
+
+                closure = registry.close_verified(gid)
+                if expected_status != "PASS_SCOPED":
+                    self.assertEqual("ALERT", closure["status"])
+                    self.assertEqual("EXECUTING", registry.get(gid)["state"])
+                    continue
+                self.assertEqual("CLOSED", closure["state"])
+                self.assertEqual([], registry.active_for(artifact_id="X"))
+                self.assertEqual("BLOCK", registry.authorize_pending(
+                    gid, plan=plan, handoff=handoff, action=action,
+                    expected_agent_id="B",
+                    **{k:v for k,v in trust.items() if k != "expected"})["decision"])
+                self.assertNotEqual("VERIFIED", registry.close_verified(gid)["status"])
+                incoming = observation("arrival", original)
+                outgoing = observation("dispatch", output)
+                outgoing["checks"].update(observation("arrival", output)["checks"])
+                def boundary():
+                    return registry.verify_closed_boundary(
+                        artifact_id="X", step_id="B", handoff_id="H",
+                        incoming=incoming, outgoing=outgoing)
+                self.assertEqual("VERIFIED", boundary()["status"])
+                closure["reference"]["content_sha256"] = "invalid"
+                self.assertEqual("VERIFIED", boundary()["status"])
+                outgoing["checks"]["arrival"]["arrival"]["body"]["size_bytes"] += 1
+                self.assertEqual("ALERT", boundary()["status"])
