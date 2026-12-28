@@ -71,8 +71,9 @@ def compare_captured_transformation(evidence):
         statuses = (result["status"], protection["status"])
         status = ("ALERT" if "ALERT" in statuses else
                   "ERROR" if "ERROR" in statuses else "UNKNOWN")
+        primary = result if result["status"] == status else protection
         return {**result, **protection, "findings": findings,
                 "transformation_comparison": result,
                 "protection_comparison": protection,
-                "status": status}
+                "status": status, "code": primary["code"]}
     return {**result, "findings": findings}
