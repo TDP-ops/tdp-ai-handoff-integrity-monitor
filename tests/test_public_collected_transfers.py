@@ -191,6 +191,30 @@ class PublicCollectedTransferTests(unittest.TestCase):
                 self.assertEqual("PREMATURE_ARTIFACT_MODIFICATION",
                                  result["findings"][-1]["code"])
 
+        gid = grant["body"]["grant_id"]
+        for previous, following in (("PENDING", "EXECUTING"),
+                                    ("EXECUTING", "CLOSED")):
+            self.assertEqual("TRANSITIONED", fixture.registry._transition(
+                gid, previous=previous, following=following)["status"])
+            for changed in (False, True):
+                incoming = observation("A", "B", "a"*64, "V1")
+                outgoing = observation("B", "C", "b"*64 if changed else "a"*64,
+                                       "V2" if changed else "V1")
+                result, _, _, _ = self.evaluate(
+                    count=2, final="PASS", instruction_registry=fixture.registry,
+                    final_evidence={
+                        "transfer_edge_results": {
+                            "H0": {"artifacts": {"X": incoming}},
+                            "H1": {"artifacts": {"X": outgoing}}},
+                        "transfer_continuity_results": [{
+                            "incoming_handoff_id": "H0", "outgoing_handoff_id": "H1"}]})
+                self.assertEqual("ALERT" if changed else "PASS", result["verdict"])
+                self.assertEqual(1, len(result["pending_protection_results"]))
+                if changed:
+                    self.assertEqual("PREMATURE_ARTIFACT_MODIFICATION",
+                                     result["findings"][-1]["code"])
+
+
     def test_pending_missing_observations_block_pass(self):
         from test_instruction_registry import InstructionRegistryTests
         fixture = InstructionRegistryTests()
