@@ -317,8 +317,13 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
                                                outgoing_handoff_id=right))
             result["pending_protection_results"] = protection
             for check in protection:
+                if check["status"] == "ERROR":
+                    result.setdefault("technical_errors", []).append(dict(check))
+                    if result["verdict"] != "ALERT":
+                        result["verdict"] = "ERROR"
+                    continue
                 if check["status"] in ("ALERT", "UNKNOWN"):
-                    if check["status"] == "ALERT" or result["verdict"] != "ALERT":
+                    if check["status"] == "ALERT" or result["verdict"] not in ("ALERT", "ERROR"):
                         result["verdict"] = check["status"]
                     issue = finding(check["code"], check["status"], check["artifact_id"])
                     for key in ("handoff_id", "incoming_handoff_id", "outgoing_handoff_id"):
