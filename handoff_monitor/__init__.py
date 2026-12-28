@@ -302,6 +302,8 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
                         artifact_id=aid, outcome=artifacts.get(aid, {}))
                     if check["status"] != "NOT_APPLICABLE":
                         protection.append(dict(check, handoff_id=hid, artifact_id=aid))
+            steps_by_handoff = {hop['sent']['handoff_id']: hop['sent']['to_step']
+                                for hop in handoffs}
             for boundary in result.get("transfer_continuity_results", []):
                 left = boundary["incoming_handoff_id"]
                 right = boundary["outgoing_handoff_id"]
@@ -310,7 +312,8 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
                 for aid in sorted(set(incoming) | set(outgoing)):
                     check = instruction_registry.verify_pending_boundary(
                         artifact_id=aid, incoming=incoming.get(aid, {}),
-                        outgoing=outgoing.get(aid, {}))
+                        outgoing=outgoing.get(aid, {}), plan=plan,
+                        step_id=steps_by_handoff[left])
                     if check["status"] != "NOT_APPLICABLE":
                         protection.append(dict(check, artifact_id=aid,
                                                incoming_handoff_id=left,
