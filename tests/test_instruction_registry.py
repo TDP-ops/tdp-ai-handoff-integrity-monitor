@@ -249,3 +249,22 @@ class InstructionRegistryTests(unittest.TestCase):
                 self.assertEqual("VERIFIED", boundary()["status"])
                 outgoing["checks"]["arrival"]["arrival"]["body"]["size_bytes"] += 1
                 self.assertEqual("ALERT", boundary()["status"])
+
+    def test_unverified_instruction_cannot_close(self):
+        self.registry.register(self.grant, **self.trust)
+        self.assertEqual("ALERT", self.registry.close_verified(self.gid)["status"])
+        self.assertEqual("PENDING", self.registry.get(self.gid)["state"])
+        self.registry._transition(self.gid, previous="PENDING", following="EXECUTING")
+        self.assertEqual("UNKNOWN", self.registry.close_verified(self.gid)["status"])
+        self.assertEqual("EXECUTING", self.registry.get(self.gid)["state"])
+        self.assertEqual("UNKNOWN", self.registry.closed_reference(
+            artifact_id="X", step_id="B", handoff_id="H")["status"])
+
+    def test_capture_preserves_technical_error(self):
+        self.registry.register(self.grant, **self.trust)
+        error = {"status": "ERROR", "code": "TRANSPORT_READ_ERROR"}
+        self.assertEqual(error, self.registry.capture_before(
+            self.gid, source_file=None, incoming=error))
+        self.assertEqual(error, self.registry.verify_pending_boundary(
+            artifact_id="X", incoming=error, outgoing={}))
+        self.assertEqual("PENDING", self.registry.get(self.gid)["state"])
