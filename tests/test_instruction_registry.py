@@ -806,7 +806,22 @@ class InstructionRegistryTests(unittest.TestCase):
             prepare_authenticated_replay, prepare_reception_format_case)
         from handoff_monitor import verify_collected_transfers
 
-        from test_xlsx_transform_integrity import workbook, A, B
+        import io
+        import zipfile
+        from test_xlsx_transform_integrity import workbook as cell_fixture, A, B
+        from test_lot4_xlsx_sheets import build_xlsx
+
+        def workbook(**kwargs):
+            # Preserve the valid workbook package and replace only its worksheet.
+            with zipfile.ZipFile(io.BytesIO(cell_fixture(**kwargs))) as cells:
+                sheet = cells.read("xl/worksheets/sheet1.xml")
+            output = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(build_xlsx())) as source:
+                with zipfile.ZipFile(output, "w") as target:
+                    for member in source.namelist():
+                        target.writestr(member, sheet if member ==
+                                        "xl/worksheets/sheet1.xml" else source.read(member))
+            return output.getvalue()
 
         for output, expected_status in (
                 (workbook(a="4"), "PASS_SCOPED"),
@@ -838,6 +853,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     result = verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
+                    self.assertIn("transfer_result", result, result)
                     observation = result["transfer_result"]["artifacts"][aid]
                     self.assertEqual("VERIFIED", observation["status"], result)
                     return plan, sent, files[aid], observation
