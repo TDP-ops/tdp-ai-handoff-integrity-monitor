@@ -138,6 +138,18 @@ def capture_authorized_output(*, instruction_registry, grant_id,
         grant_id, result_file=result_file, outgoing=outgoing)
 
 
+def finalize_authorized_transformation(*, instruction_registry, grant_id,
+                                       result_file, outgoing):
+    """Capture authenticated output and close only a verified transformation."""
+    capture = capture_authorized_output(
+        instruction_registry=instruction_registry, grant_id=grant_id,
+        result_file=result_file, outgoing=outgoing)
+    if capture["status"] != "CAPTURED":
+        return capture
+    closure = instruction_registry.close_verified(grant_id)
+    return dict(closure, capture=capture)
+
+
 def inspect_transfer_sources(sources):
     """Inspect authorized log sources without reading transfer evidence."""
     from .transport_adapter import inspect_transfer_sources as inspect
