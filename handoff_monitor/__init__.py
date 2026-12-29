@@ -404,6 +404,47 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
     if failures:
         result = dict(result, verdict="ALERT",
                       findings=list(result.get("findings", [])) + failures)
+    # Only finalize previously activated instructions, never authorize replay.
+    if (isinstance(instruction_registry, InstructionRegistry)
+            and instruction_registry._run_id == plan["run_id"]
+            and result["verdict"] not in ("ALERT", "ERROR")
+            and not failures):
+        closures = []
+        candidates = {}
+        for boundary in result.get("transfer_continuity_results", []):
+            left = boundary["incoming_handoff_id"]
+            right = boundary["outgoing_handoff_id"]
+            incoming = transfers.get(left, {}).get("artifacts", {})
+            outgoing = transfers.get(right, {}).get("artifacts", {})
+            for aid in set(incoming) & set(outgoing):
+                for gid in instruction_registry.executing_for_boundary(
+                        artifact_id=aid, incoming_handoff_id=left,
+                        step_id=steps_by_handoff[left]):
+                    candidates.setdefault(gid, []).append((left, right, aid, outgoing[aid]))
+        for gid, matches in sorted(candidates.items()):
+            if len(matches) != 1:
+                closure = {"status": "UNKNOWN", "code": "AMBIGUOUS_EXECUTION_BOUNDARY"}
+            else:
+                left, right, aid, outgoing = matches[0]
+                files = evidence.get(right, {}).get("sender_files") or {}
+                if aid not in files:
+                    closure = {"status": "UNKNOWN", "code": "AFTER_CAPTURE_FILE_MISSING"}
+                else:
+                    closure = finalize_authorized_transformation(
+                        instruction_registry=instruction_registry, grant_id=gid,
+                        result_file=files[aid], outgoing=outgoing)
+            closures.append(dict(closure, grant_id=gid))
+            if closure["status"] in ("ALERT", "ERROR", "UNKNOWN"):
+                if closure["status"] == "ERROR":
+                    result.setdefault("technical_errors", []).append(dict(closure))
+                else:
+                    result.setdefault("findings", []).append(
+                        finding(closure["code"], closure["status"]))
+                if result["verdict"] != "ALERT" and (
+                        closure["status"] != "UNKNOWN" or result["verdict"] != "ERROR"):
+                    result["verdict"] = closure["status"]
+        if closures:
+            result["instruction_closure_results"] = closures
     return dict(result, collection_results=collection)
 
 
