@@ -125,6 +125,19 @@ def execute_authorized_transformation(*, instruction_registry, grant_id,
             "output": output}
 
 
+def capture_authorized_output(*, instruction_registry, grant_id,
+                              result_file, outgoing):
+    """Capture output against authenticated dispatch and arrival evidence.
+
+    Capture alone does not establish that the authorized transformation
+    was correctly executed, and does not close the instruction.
+    """
+    if not isinstance(instruction_registry, InstructionRegistry):
+        return {"status": "ALERT", "code": "INVALID_INSTRUCTION_REGISTRY"}
+    return instruction_registry.capture_after(
+        grant_id, result_file=result_file, outgoing=outgoing)
+
+
 def inspect_transfer_sources(sources):
     """Inspect authorized log sources without reading transfer evidence."""
     from .transport_adapter import inspect_transfer_sources as inspect
