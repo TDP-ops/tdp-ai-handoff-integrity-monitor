@@ -94,6 +94,37 @@ def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
         key_id=key_id, private_key=private_key, receive=receive)
 
 
+def execute_authorized_transformation(*, instruction_registry, grant_id,
+                                      source_file, incoming, plan, handoff,
+                                      action, expected_agent_id,
+                                      trusted_issuer_keys, issuer_policy_scope,
+                                      revoked_policy_refs, revoked_issuer_keys,
+                                      execute):
+    """Invoke a trusted execution callback only after capture and authorization.
+
+    The callback receives immutable authenticated input bytes. Its output
+    is not verified here; authenticated output capture and closure follow.
+    """
+    if not isinstance(instruction_registry, InstructionRegistry) or not callable(execute):
+        return {"status": "ALERT", "code": "INVALID_EXECUTION_CONFIGURATION",
+                "decision": "BLOCK"}
+    decision = instruction_registry.capture_authorized_input(
+        grant_id, source_file=source_file, incoming=incoming, plan=plan,
+        handoff=handoff, action=action, expected_agent_id=expected_agent_id,
+        trusted_issuer_keys=trusted_issuer_keys, issuer_policy_scope=issuer_policy_scope,
+        revoked_policy_refs=revoked_policy_refs, revoked_issuer_keys=revoked_issuer_keys)
+    if decision["decision"] != "ALLOW":
+        return decision
+    data = instruction_registry.get(grant_id)["before_capture"]["data"]
+    try:
+        output = execute(data)
+    except Exception as exc:
+        return {"status": "ERROR", "code": "AUTHORIZED_EXECUTION_FAILED",
+                "error_type": type(exc).__name__, "grant_id": grant_id}
+    return {"status": "EXECUTED_UNVERIFIED", "grant_id": grant_id,
+            "output": output}
+
+
 def inspect_transfer_sources(sources):
     """Inspect authorized log sources without reading transfer evidence."""
     from .transport_adapter import inspect_transfer_sources as inspect
