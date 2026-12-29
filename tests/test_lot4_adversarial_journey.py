@@ -244,6 +244,16 @@ class AdversarialJourneyTests(unittest.TestCase):
                                 parent_version_ids=[parent],
                                 content_sha256=hashlib.sha256(output).hexdigest(),
                                 size_bytes=len(output))
+            third["sent"]["lifecycle_events"] = [{
+                "event_id": expected["event_id"],
+                "artifact_id": aid,
+                "artifact_version_id": third["sent"]["artifacts"][0]["artifact_version_id"],
+                "event_type": "modified",
+                "step_id": "C",
+                "authorized_by_policy": True,
+                "policy_ref": expected["policy_ref"],
+                "transform_id": "REMOVE",
+            }]
             d_path = root / "agent-d.csv"
             def receive_d(buffer):
                 d_path.write_bytes(buffer[0])
