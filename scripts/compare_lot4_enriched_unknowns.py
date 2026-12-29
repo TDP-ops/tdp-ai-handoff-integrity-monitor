@@ -89,12 +89,14 @@ def prepare_reception_journey_case(name):
     return two_hop_baseline()
 
 
-def prepare_authenticated_replay(plan, handoffs, transfers, folder):
+def prepare_authenticated_replay(plan, handoffs, transfers, folder, *, after_handoff=None):
     """Prepare real signed logs for a synthetic local transport replay.
 
     Each transfer maps (handoff_id, artifact_id) to (sender path, receiver
     callback). The callback observes the synthetic transport buffer, not a
     fabricated signed verdict. Keys and trust policy are test-only.
+    An optional callback runs after each pair of logs has been closed,
+    allowing a test to verify arrivals before executing the next step.
     """
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -152,6 +154,9 @@ def prepare_authenticated_replay(plan, handoffs, transfers, folder):
                 _, arrival = receiver.receive(plan=plan, sent=sent, artifact_id=aid)
                 dispatch_log.write(json.dumps(dispatch["dispatch"]) + "\n")
                 arrival_log.write(json.dumps(arrival) + "\n")
+        if after_handoff is not None:
+            after_handoff(hop, dict(sources=sources), registry,
+                          dict(sender_ids), dict(receiver_ids))
     return dict(sources=sources, registry=registry,
                 sender_ids_by_handoff=sender_ids,
                 receiver_ids_by_handoff=receiver_ids)
