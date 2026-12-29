@@ -5,7 +5,7 @@ from handoff_monitor import verify_collected_transfers
 
 
 class PublicCollectedTransferTests(unittest.TestCase):
-    def evaluate(self, *, count=1, evidence=None, collection=None, baseline="UNKNOWN", final="UNKNOWN", policy_events=(), final_evidence=None, **policy_kwargs):
+    def evaluate(self, *, count=1, evidence=None, collection=None, baseline="UNKNOWN", final="UNKNOWN", policy_events=(), final_evidence=None, refreshed=None, **policy_kwargs):
         plan = {"run_id": "R", "steps": ["A", "B"] if count == 1 else ["A", "B", "C"]}
         plan["contracts"] = [dict(from_step=left, to_step=right)
                              for left, right in zip(plan["steps"], plan["steps"][1:])]
@@ -32,7 +32,7 @@ class PublicCollectedTransferTests(unittest.TestCase):
                    "handoff_monitor.create_authenticated_transfer_collector",
                    return_value=collector) as factory, patch(
                    path, side_effect=[{"verdict": baseline, "findings": []},
-                                      dict({"verdict": final, "findings": []}, **(final_evidence or {}))]) as compare:
+                                      dict({"verdict": final, "findings": []}, **(final_evidence or {}))] + ([refreshed] if refreshed is not None else [])) as compare:
             result = verify_collected_transfers(
                 plan, hops, sources={}, registry=Mock(),
                 sender_ids_by_handoff=identities, receiver_ids_by_handoff=receivers,
@@ -225,3 +225,40 @@ class PublicCollectedTransferTests(unittest.TestCase):
         self.assertEqual("UNKNOWN", result["verdict"])
         self.assertEqual("PENDING_TRANSFER_EVIDENCE_MISSING",
                          result["findings"][-1]["code"])
+
+
+    def test_collector_closure_and_reference_refresh(self):
+        from handoff_monitor import InstructionRegistry
+        registry = InstructionRegistry("R")
+        observation = {"status": "VERIFIED"}
+        boundary = {"incoming_handoff_id": "H0", "outgoing_handoff_id": "H1"}
+        evidence = {
+            "transfer_edge_results": {
+                "H0": {"artifacts": {"X": observation}},
+                "H1": {"artifacts": {"X": observation}}},
+            "transfer_continuity_results": [boundary]}
+        reference = {"artifact_id": "X", "handoff_id": "H1",
+                     "content_sha256": "b"*64, "size_bytes": 1}
+        for status in ("VERIFIED", "ALERT", "UNKNOWN", "ERROR"):
+            with self.subTest(status=status), patch.object(
+                    registry, "verify_pending_transfer",
+                    return_value={"status": "NOT_APPLICABLE"}), patch.object(
+                    registry, "verify_pending_boundary",
+                    return_value={"status": "NOT_APPLICABLE"}), patch.object(
+                    registry, "executing_for_boundary", return_value=["G"]), patch(
+                    "handoff_monitor.finalize_authorized_transformation",
+                    return_value=({"status": status, "state": "CLOSED",
+                                   "reference": reference} if status == "VERIFIED"
+                                  else {"status": status, "code": "TEST_FAILURE"})) as close:
+                result, _, compare, _ = self.evaluate(
+                    count=2, instruction_registry=registry, final_evidence=evidence,
+                    evidence={"H1": {"sender_files": {"X": "output.csv"}}},
+                    refreshed={"verdict": "PASS", "findings": [],
+                               "transfer_continuity_results": [boundary]})
+                close.assert_called_once()
+                self.assertEqual("PASS" if status == "VERIFIED" else status,
+                                 result["verdict"])
+                self.assertEqual(3 if status == "VERIFIED" else 2,
+                                 compare.call_count)
+                self.assertEqual([dict(reference, grant_id="G")] if status == "VERIFIED"
+                                 else [], result["validated_transformation_references"])
