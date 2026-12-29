@@ -131,5 +131,44 @@ class AdversarialJourneyTests(unittest.TestCase):
                                         for x in result["transfer_continuity_results"]))
 
 
+    def test_signed_instruction_targets_only_c(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from handoff_monitor.instruction_registry import InstructionRegistry
+        from handoff_monitor.policy_evidence import sign_policy_grant
+
+        plan, hops = two_hop_baseline()
+        incoming = hops[1]["sent"]
+        plan["contracts"][1]["allowed_lifecycle_events"].append("modified")
+        plan["contracts"][1]["allowed_transforms"] = ["REMOVE"]
+        expected = {k: incoming[k] for k in
+                    ("run_id", "handoff_id", "contract_id", "contract_version")}
+        expected.update(step_id="C", artifact_id=incoming["artifacts"][0]["artifact_id"],
+                        event_type="modified", event_id="E-C-MODIFIED", policy_ref="P")
+        instruction = dict(agent_id="C", operation="remove",
+                           parameters={"transform_id": "REMOVE", "format": "csv"},
+                           limits={}, required=["X"], permitted=[], protected=["Y"])
+        key = Ed25519PrivateKey.generate()
+        trust = dict(trusted_issuer_keys={("I", "K"): key.public_key().public_bytes(
+                         Encoding.Raw, PublicFormat.Raw)},
+                     issuer_policy_scope={"I": {"P"}},
+                     revoked_policy_refs=set(), revoked_issuer_keys=set())
+        grant = sign_policy_grant(private_key=key, issuer_id="I", key_id="K",
+                                  **expected, instruction=instruction)
+        registry = InstructionRegistry(plan["run_id"])
+        gid = grant["body"]["grant_id"]
+        self.assertEqual("REGISTERED", registry.register(
+            grant, expected=expected, **trust)["status"])
+        action = {k: expected[k] for k in
+                  ("step_id", "artifact_id", "event_type", "event_id", "policy_ref")}
+        action.update(transform_id="REMOVE", instruction=instruction)
+        for agent, decision in (("B", "BLOCK"), ("C", "ALLOW"), ("D", "BLOCK")):
+            with self.subTest(agent=agent):
+                result = registry.authorize_pending(
+                    gid, plan=plan, handoff=incoming, action=action,
+                    expected_agent_id=agent, **trust)
+                self.assertEqual(decision, result["decision"], result)
+
+
 if __name__ == "__main__":
     unittest.main()
