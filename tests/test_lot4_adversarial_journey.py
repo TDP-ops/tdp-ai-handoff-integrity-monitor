@@ -175,7 +175,7 @@ class AdversarialJourneyTests(unittest.TestCase):
             plan, sent, received, files, _ = prepare_reception_format_case(
                 "csv_receiver_missing", root)
             aid = sent["artifacts"][0]["artifact_id"]
-            raw = b"X,Y\\n1,2\\n"
+            raw = b"X,Y\n1,2\n"
             files[aid].write_bytes(raw)
             plan["steps"] = ["A", "B", "C"]
             first = {"sent": sent, "received": received}
@@ -264,7 +264,7 @@ class AdversarialJourneyTests(unittest.TestCase):
                 self.assertEqual("VERIFIED", observation["status"], result)
                 def execute(data):
                     calls.append(data)
-                    return b"Y\\n2\\n"
+                    return b"Y\n2\n"
                 kwargs = dict(instruction_registry=registry, grant_id=gid,
                               source_file=c_path, incoming=observation, plan=plan,
                               handoff=incoming, action=action, execute=execute, **trust)
@@ -286,7 +286,7 @@ class AdversarialJourneyTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(d_path.read_bytes()).hexdigest(),
                              references[0]["content_sha256"])
             self.assertEqual([raw], calls)
-            self.assertEqual(b"Y\\n2\\n", c_path.read_bytes())
+            self.assertEqual(b"Y\n2\n", c_path.read_bytes())
             self.assertEqual(output, d_path.read_bytes())
 
     def test_signed_instruction_targets_only_c(self):
