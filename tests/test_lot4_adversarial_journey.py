@@ -121,7 +121,34 @@ class AdversarialJourneyTests(unittest.TestCase):
                         return target.read_bytes()
                     transfers[(hid, aid)] = (paths[index], receive)
                     evidence[hid] = {"sender_files": {aid: paths[index]}}
-                config = prepare_authenticated_replay(plan, hops, transfers, folder)
+                staged_arrivals = []
+
+                def after_handoff(hop, sources, registry, senders, receivers):
+                    if hop["sent"]["to_step"] != "C":
+                        return
+                    prefix = copy.deepcopy(plan)
+                    prefix["steps"] = ["A", "B", "C"]
+                    prefix["contracts"] = prefix["contracts"][:2]
+                    result = verify_collected_transfers(
+                        prefix, hops[:2], sources=sources, registry=registry,
+                        sender_ids_by_handoff=senders,
+                        receiver_ids_by_handoff=receivers,
+                        file_evidence={h["sent"]["handoff_id"]:
+                                       evidence[h["sent"]["handoff_id"]]
+                                       for h in hops[:2]})
+                    self.assertEqual("PASS", result["verdict"], result)
+                    observation = result["transfer_edge_results"]["H-B-C"]["artifacts"][aid]
+                    self.assertEqual("VERIFIED", observation["status"], observation)
+                    arrival = observation["checks"]["arrival"]["arrival"]["body"]
+                    self.assertEqual("C", arrival["receiver_id"])
+                    self.assertEqual(hashlib.sha256(paths[2].read_bytes()).hexdigest(),
+                                     arrival["content_sha256"])
+                    self.assertFalse(paths[3].exists())
+                    staged_arrivals.append(arrival)
+
+                config = prepare_authenticated_replay(
+                    plan, hops, transfers, folder, after_handoff=after_handoff)
+                self.assertEqual(1, len(staged_arrivals))
                 result = verify_collected_transfers(plan, hops, **config,
                                                     file_evidence=evidence)
                 self.assertEqual("ALERT" if altered else "PASS", result["verdict"], result)
