@@ -56,7 +56,8 @@ def compare_journey_complete_validated(
         plan, handoffs, *, file_evidence=None,
         outcome_reports_by_handoff=None, receiver_registry=None,
         receiver_ids_by_handoff=None, transfer_evidence_by_handoff=None,
-        transfer_registry=None, sender_ids_by_handoff=None, collected_transfer=False):
+        transfer_registry=None, sender_ids_by_handoff=None, collected_transfer=False,
+        instruction_registry=None):
     """Validated multi-hop format and optional signed receiver observations."""
     from .journey_complete import compare_journey_complete_validated as validated
     return validated(
@@ -66,7 +67,7 @@ def compare_journey_complete_validated(
         receiver_ids_by_handoff=receiver_ids_by_handoff,
         transfer_evidence_by_handoff=transfer_evidence_by_handoff,
         transfer_registry=transfer_registry, sender_ids_by_handoff=sender_ids_by_handoff,
-        collected_transfer=collected_transfer)
+        collected_transfer=collected_transfer, instruction_registry=instruction_registry)
 
 
 def compare_journey_validated(plan, handoffs, *, file_evidence=None):
