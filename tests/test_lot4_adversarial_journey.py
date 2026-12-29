@@ -226,14 +226,40 @@ class AdversarialJourneyTests(unittest.TestCase):
                     return target.read_bytes()
                 transfers[(hid, aid)] = (source, receive)
                 evidence[hid] = {"sender_files": {aid: source}}
+            third = copy.deepcopy(second)
+            third_contract = copy.deepcopy(contract)
+            third_contract.update(contract_id="C-C-D", from_step="C", to_step="D")
+            third_contract["accepted_versions"][aid].append(
+                sent["artifacts"][0]["artifact_version_id"] + "-NEXT")
+            plan["steps"].append("D")
+            plan["contracts"].append(third_contract)
+            output = b"Y\n2\n"
+            for role in ("sent", "received"):
+                third[role].update(handoff_id="H-C-D", contract_id="C-C-D",
+                                   from_step="C", to_step="D",
+                                   event_id="E-THIRD-" + role.upper())
+                artifact = third[role]["artifacts"][0]
+                parent = artifact["artifact_version_id"]
+                artifact.update(artifact_version_id=parent + "-NEXT",
+                                parent_version_ids=[parent],
+                                content_sha256=hashlib.sha256(output).hexdigest(),
+                                size_bytes=len(output))
+            d_path = root / "agent-d.csv"
+            def receive_d(buffer):
+                d_path.write_bytes(buffer[0])
+                return d_path.read_bytes()
+            transfers[("H-C-D", aid)] = (c_path, receive_d)
+            evidence["H-C-D"] = {"sender_files": {aid: c_path}}
+            hops.append(third)
             calls = []
             def after_handoff(hop, sources, transport_registry, senders, receivers):
                 if hop["sent"]["to_step"] != "C":
                     return
                 result = verify_collected_transfers(
-                    plan, hops, sources=sources, registry=transport_registry,
+                    dict(plan, steps=plan["steps"][:3], contracts=plan["contracts"][:2]),
+                    hops[:2], sources=sources, registry=transport_registry,
                     sender_ids_by_handoff=senders, receiver_ids_by_handoff=receivers,
-                    file_evidence=evidence)
+                    file_evidence={h['sent']['handoff_id']: evidence[h['sent']['handoff_id']] for h in hops[:2]})
                 observation = result["transfer_edge_results"]["H-B-C"]["artifacts"][aid]
                 self.assertEqual("VERIFIED", observation["status"], result)
                 def execute(data):
@@ -250,11 +276,18 @@ class AdversarialJourneyTests(unittest.TestCase):
                 c_path.write_bytes(executed["output"])
                 self.assertEqual("BLOCK", execute_authorized_transformation(
                     expected_agent_id="C", **kwargs)["decision"])
-            prepare_authenticated_replay(plan, hops, transfers, folder,
-                                         after_handoff=after_handoff)
+            config = prepare_authenticated_replay(plan, hops, transfers, folder,
+                                                  after_handoff=after_handoff)
+            result = verify_collected_transfers(plan, hops, **config,
+                file_evidence=evidence, instruction_registry=registry)
+            self.assertEqual("CLOSED", registry.get(gid)["state"], result)
+            references = result["validated_transformation_references"]
+            self.assertEqual(1, len(references))
+            self.assertEqual(hashlib.sha256(d_path.read_bytes()).hexdigest(),
+                             references[0]["content_sha256"])
             self.assertEqual([raw], calls)
             self.assertEqual(b"Y\\n2\\n", c_path.read_bytes())
-            self.assertEqual("EXECUTING", registry.get(gid)["state"])
+            self.assertEqual(output, d_path.read_bytes())
 
     def test_signed_instruction_targets_only_c(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
