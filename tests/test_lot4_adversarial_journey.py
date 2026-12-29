@@ -81,5 +81,55 @@ class AdversarialJourneyTests(unittest.TestCase):
         self.assertEqual(original, load("pass-sent.json"))
 
 
+    def test_authenticated_three_hop_collector(self):
+        import hashlib
+        from tempfile import TemporaryDirectory
+        from handoff_monitor import verify_collected_transfers
+        from scripts.compare_lot4_enriched_unknowns import prepare_authenticated_replay
+        from test_lot4_png_dimensions import make_png
+
+        for altered in (False, True):
+            with self.subTest(altered=altered), TemporaryDirectory() as folder:
+                plan, hops = two_hop_baseline()
+                plan["steps"].append("D")
+                contract = copy.deepcopy(plan["contracts"][1])
+                contract.update(contract_id="C-C-D", from_step="C", to_step="D")
+                plan["contracts"].append(contract)
+                third = copy.deepcopy(hops[1])
+                for role in ("sent", "received"):
+                    third[role].update(handoff_id="H-C-D", contract_id="C-C-D",
+                                       from_step="C", to_step="D",
+                                       event_id="E-THIRD-" + role.upper())
+                hops.append(third)
+                root = Path(folder)
+                raw = make_png(2, 2)
+                paths = [root / ("agent-" + name + ".png") for name in "ABCD"]
+                paths[0].write_bytes(raw)
+                transfers, evidence = {}, {}
+                for index, hop in enumerate(hops):
+                    for manifest in (hop["sent"], hop["received"]):
+                        for artifact in manifest["artifacts"]:
+                            artifact.update(content_sha256=hashlib.sha256(raw).hexdigest(),
+                                            size_bytes=len(raw))
+                    hid = hop["sent"]["handoff_id"]
+                    aid = hop["sent"]["artifacts"][0]["artifact_id"]
+                    def receive(buffer, target=paths[index + 1], last=index == 2):
+                        data = buffer[0]
+                        if last and altered:
+                            data = data[:-1] + bytes([data[-1] ^ 1])
+                        target.write_bytes(data)
+                        return target.read_bytes()
+                    transfers[(hid, aid)] = (paths[index], receive)
+                    evidence[hid] = {"sender_files": {aid: paths[index]}}
+                config = prepare_authenticated_replay(plan, hops, transfers, folder)
+                result = verify_collected_transfers(plan, hops, **config,
+                                                    file_evidence=evidence)
+                self.assertEqual("ALERT" if altered else "PASS", result["verdict"], result)
+                if not altered:
+                    self.assertEqual(2, len(result["transfer_continuity_results"]))
+                    self.assertTrue(all(x["status"] == "VERIFIED"
+                                        for x in result["transfer_continuity_results"]))
+
+
 if __name__ == "__main__":
     unittest.main()
