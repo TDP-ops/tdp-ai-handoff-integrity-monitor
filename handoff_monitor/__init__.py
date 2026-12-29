@@ -443,6 +443,20 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
                 if result["verdict"] != "ALERT" and (
                         closure["status"] != "UNKNOWN" or result["verdict"] != "ERROR"):
                     result["verdict"] = closure["status"]
+        # Re-evaluate continuity with newly closed references, retaining
+        # the original policy and protection checks and their findings.
+        if any(item["status"] == "VERIFIED" and item.get("state") == "CLOSED"
+               for item in closures):
+            refreshed = compare(True)
+            result["transfer_continuity_results"] = refreshed.get(
+                "transfer_continuity_results", [])
+            result["post_closure_journey_verdict"] = refreshed["verdict"]
+            # Do not upgrade the overall verdict until all independent
+            # findings have been reconciled.
+            if refreshed["verdict"] == "ALERT":
+                result["verdict"] = "ALERT"
+            elif refreshed["verdict"] == "ERROR" and result["verdict"] != "ALERT":
+                result["verdict"] = "ERROR"
         if closures:
             result["instruction_closure_results"] = closures
             # Publish only references independently verified and closed.
