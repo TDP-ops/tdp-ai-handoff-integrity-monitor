@@ -158,6 +158,104 @@ class AdversarialJourneyTests(unittest.TestCase):
                                         for x in result["transfer_continuity_results"]))
 
 
+    def test_execute_at_authenticated_intermediate_step(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from handoff_monitor import (InstructionRegistry, verify_collected_transfers,
+                                     execute_authorized_transformation)
+        from handoff_monitor.policy_evidence import sign_policy_grant
+        from scripts.compare_lot4_enriched_unknowns import (
+            prepare_authenticated_replay, prepare_reception_format_case)
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import hashlib
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            plan, sent, received, files, _ = prepare_reception_format_case(
+                "csv_receiver_missing", root)
+            aid = sent["artifacts"][0]["artifact_id"]
+            raw = b"X,Y\\n1,2\\n"
+            files[aid].write_bytes(raw)
+            plan["steps"] = ["A", "B", "C"]
+            first = {"sent": sent, "received": received}
+            second = copy.deepcopy(first)
+            contract = copy.deepcopy(plan["contracts"][0])
+            contract.update(contract_id="C-B-C", from_step="B", to_step="C",
+                            allowed_lifecycle_events=["modified"],
+                            allowed_transforms=["REMOVE"])
+            plan["contracts"].append(contract)
+            for role in ("sent", "received"):
+                second[role].update(handoff_id="H-B-C", contract_id="C-B-C",
+                                    from_step="B", to_step="C",
+                                    event_id="E-SECOND-" + role.upper())
+            hops = [first, second]
+            for hop in hops:
+                for manifest in hop.values():
+                    manifest["artifacts"][0].update(
+                        content_sha256=hashlib.sha256(raw).hexdigest(),
+                        size_bytes=len(raw), checks={"exact_bytes": True})
+            incoming = second["sent"]
+            expected = {k: incoming[k] for k in
+                        ("run_id", "handoff_id", "contract_id", "contract_version")}
+            expected.update(step_id="C", artifact_id=aid, event_type="modified",
+                            event_id="E-C-MODIFIED", policy_ref="P")
+            instruction = dict(agent_id="C", operation="remove",
+                               parameters={"transform_id": "REMOVE", "format": "csv"},
+                               limits={}, required=["X"], permitted=[], protected=["Y"])
+            key = Ed25519PrivateKey.generate()
+            trust = dict(trusted_issuer_keys={("I", "K"): key.public_key().public_bytes(
+                             Encoding.Raw, PublicFormat.Raw)},
+                         issuer_policy_scope={"I": {"P"}},
+                         revoked_policy_refs=set(), revoked_issuer_keys=set())
+            grant = sign_policy_grant(private_key=key, issuer_id="I", key_id="K",
+                                      **expected, instruction=instruction)
+            registry = InstructionRegistry(plan["run_id"])
+            gid = grant["body"]["grant_id"]
+            self.assertEqual("REGISTERED", registry.register(
+                grant, expected=expected, **trust)["status"])
+            action = {k: expected[k] for k in
+                      ("step_id", "artifact_id", "event_type", "event_id", "policy_ref")}
+            action.update(transform_id="REMOVE", instruction=instruction)
+            b_path, c_path = root / "agent-b.csv", root / "agent-c.csv"
+            transfers, evidence = {}, {}
+            for hop, source, target in zip(hops, (files[aid], b_path), (b_path, c_path)):
+                hid = hop["sent"]["handoff_id"]
+                def receive(buffer, target=target):
+                    target.write_bytes(buffer[0])
+                    return target.read_bytes()
+                transfers[(hid, aid)] = (source, receive)
+                evidence[hid] = {"sender_files": {aid: source}}
+            calls = []
+            def after_handoff(hop, sources, transport_registry, senders, receivers):
+                if hop["sent"]["to_step"] != "C":
+                    return
+                result = verify_collected_transfers(
+                    plan, hops, sources=sources, registry=transport_registry,
+                    sender_ids_by_handoff=senders, receiver_ids_by_handoff=receivers,
+                    file_evidence=evidence)
+                observation = result["transfer_edge_results"]["H-B-C"]["artifacts"][aid]
+                self.assertEqual("VERIFIED", observation["status"], result)
+                def execute(data):
+                    calls.append(data)
+                    return b"Y\\n2\\n"
+                kwargs = dict(instruction_registry=registry, grant_id=gid,
+                              source_file=c_path, incoming=observation, plan=plan,
+                              handoff=incoming, action=action, execute=execute, **trust)
+                self.assertEqual("BLOCK", execute_authorized_transformation(
+                    expected_agent_id="B", **kwargs)["decision"])
+                self.assertEqual([], calls)
+                executed = execute_authorized_transformation(expected_agent_id="C", **kwargs)
+                self.assertEqual("EXECUTED_UNVERIFIED", executed["status"], executed)
+                c_path.write_bytes(executed["output"])
+                self.assertEqual("BLOCK", execute_authorized_transformation(
+                    expected_agent_id="C", **kwargs)["decision"])
+            prepare_authenticated_replay(plan, hops, transfers, folder,
+                                         after_handoff=after_handoff)
+            self.assertEqual([raw], calls)
+            self.assertEqual(b"Y\\n2\\n", c_path.read_bytes())
+            self.assertEqual("EXECUTING", registry.get(gid)["state"])
+
     def test_signed_instruction_targets_only_c(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
