@@ -445,6 +445,12 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
                     result["verdict"] = closure["status"]
         if closures:
             result["instruction_closure_results"] = closures
+            # Publish only references independently verified and closed.
+            result["validated_transformation_references"] = [
+                dict(item["reference"], grant_id=item["grant_id"])
+                for item in closures
+                if item["status"] == "VERIFIED" and item.get("state") == "CLOSED"
+            ]
     return dict(result, collection_results=collection)
 
 
