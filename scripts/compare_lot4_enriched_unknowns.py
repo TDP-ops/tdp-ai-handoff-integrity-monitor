@@ -155,7 +155,7 @@ def prepare_authenticated_replay(plan, handoffs, transfers, folder, *, after_han
                 dispatch_log.write(json.dumps(dispatch["dispatch"]) + "\n")
                 arrival_log.write(json.dumps(arrival) + "\n")
         if after_handoff is not None:
-            after_handoff(hop, dict(sources=sources), registry,
+            after_handoff(hop, dict(sources), registry,
                           dict(sender_ids), dict(receiver_ids))
     return dict(sources=sources, registry=registry,
                 sender_ids_by_handoff=sender_ids,
