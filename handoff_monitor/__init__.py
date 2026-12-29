@@ -298,6 +298,7 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
         max_bytes=max_bytes)
     collection = collector.poll()
     result = compare(True)
+    journey_findings = list(result.get("findings", []))
     if approvals is not None:
         from .policy_handoff import compare_handoff_with_policy_validated
         policy_edges = {}
@@ -451,12 +452,24 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
             result["transfer_continuity_results"] = refreshed.get(
                 "transfer_continuity_results", [])
             result["post_closure_journey_verdict"] = refreshed["verdict"]
-            # Do not upgrade the overall verdict until all independent
-            # findings have been reconciled.
-            if refreshed["verdict"] == "ALERT":
-                result["verdict"] = "ALERT"
-            elif refreshed["verdict"] == "ERROR" and result["verdict"] != "ALERT":
-                result["verdict"] = "ERROR"
+            # Preserve independent findings; replace only the journey findings
+            # that the refreshed comparison actually resolved.
+            original_journey_findings = journey_findings
+            independent = list(result.get("findings", []))
+            for issue in original_journey_findings:
+                if issue in independent:
+                    independent.remove(issue)
+            result["findings"] = list(refreshed.get("findings", [])) + independent
+            statuses = {item.get("status") for item in independent}
+            statuses.update(item.get("status") for item in closures)
+            statuses.add(refreshed["verdict"])
+            if result.get("technical_errors"):
+                statuses.add("ERROR")
+            if result["verdict"] in ("ALERT", "ERROR"):
+                statuses.add(result["verdict"])
+            result["verdict"] = next(
+                (status for status in ("ALERT", "ERROR", "UNKNOWN")
+                 if status in statuses), refreshed["verdict"])
         if closures:
             result["instruction_closure_results"] = closures
             # Publish only references independently verified and closed.
