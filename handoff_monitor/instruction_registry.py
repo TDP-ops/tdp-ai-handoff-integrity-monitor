@@ -253,6 +253,15 @@ class InstructionRegistry:
                 return dict(transition, decision="BLOCK")
             return dict(outcome, state="EXECUTING")
 
+    def executing_for_boundary(self, *, artifact_id, incoming_handoff_id, step_id):
+        """Identify activated instructions bound to the exact incoming handoff."""
+        with self._lock:
+            return [grant_id for grant_id, record in self._records.items()
+                    if record["state"] == "EXECUTING"
+                    and record["context"]["artifact_id"] == artifact_id
+                    and record["context"]["handoff_id"] == incoming_handoff_id
+                    and record["context"]["step_id"] == step_id]
+
     def capture_authorized_input(self, grant_id, *, source_file, incoming,
                                  plan, handoff, action, expected_agent_id,
                                  trusted_issuer_keys, issuer_policy_scope,
