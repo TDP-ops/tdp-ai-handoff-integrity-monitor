@@ -279,6 +279,53 @@ def replay_authenticated_modification(case, folder):
                 added_evidence=replay["added_evidence"])
 
 
+
+def replay_missing_transform_identifiers():
+    """Keep missing identifiers missing; never infer an authorized operation."""
+    from test_lot4_transform_policy import single_case, interhop_case
+    from handoff_monitor.policy_handoff import compare_handoff_with_policy_validated
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from handoff_monitor.policy_evidence import sign_policy_grant
+    from handoff_monitor import compare_journey_validated
+    rows = []
+    for case in ("legacy_transform_without_identifier",
+                 "legacy_interhop_transform_without_identifier"):
+        if case == "legacy_transform_without_identifier":
+            plan, sent, received = single_case(case)
+            hops = [{"sent": sent, "received": received}]
+            role = "received"
+        else:
+            plan, hops = interhop_case(case)
+            role = "sent"
+        hop = hops[-1]
+        manifest = hop[role]
+        event = manifest["lifecycle_events"][0]
+        if "transform_id" in event:
+            raise AssertionError("Historical identifier must remain absent")
+        key = Ed25519PrivateKey.generate()
+        grant = sign_policy_grant(private_key=key, issuer_id="REPLAY-ISSUER",
+            key_id="REPLAY-KEY", **{k: manifest[k] for k in (
+                "run_id", "handoff_id", "contract_id", "contract_version")},
+            **{k: event[k] for k in (
+                "step_id", "artifact_id", "event_type", "event_id", "policy_ref")})
+        result = compare_handoff_with_policy_validated(
+            plan, hop["sent"], hop["received"],
+            policy_approvals={(role, event["event_id"]): grant},
+            trusted_issuer_keys={("REPLAY-ISSUER", "REPLAY-KEY"):
+                key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)},
+            issuer_policy_scope={"REPLAY-ISSUER": {event["policy_ref"]}},
+            revoked_policy_refs=set(), revoked_issuer_keys=set())
+        journey = compare_journey_validated(plan, hops) if len(hops) > 1 else result
+        rows.append(dict(case=case, verdict=journey["verdict"],
+                         policy_status=result["policy_status"],
+                         policy_results=result["policy_results"],
+                         findings=journey.get("findings", []),
+                         added_evidence=["signed_authority_only"],
+                         transform_identifier_present=False))
+    return rows
+
+
 class AuthenticatedVersionPreparationTests(unittest.TestCase):
     def test_version_change_preparation(self):
         from tempfile import TemporaryDirectory
@@ -337,6 +384,17 @@ class AuthenticatedVersionPreparationTests(unittest.TestCase):
                 self.assertEqual(["EXECUTED_UNVERIFIED"], row["execution"])
                 self.assertEqual("CLOSED", row["registry_state"], row)
                 self.assertEqual(1, len(row["references"]), row)
+
+    def test_missing_transform_identifiers_remain_unverified(self):
+        rows = replay_missing_transform_identifiers()
+        self.assertEqual(2, len(rows))
+        for row in rows:
+            with self.subTest(case=row["case"]):
+                self.assertFalse(row["transform_identifier_present"])
+                self.assertEqual("UNKNOWN", row["verdict"], row)
+                self.assertEqual("UNKNOWN", row["policy_status"], row)
+                self.assertIn("TRANSFORM_EVIDENCE_MISSING",
+                              {item["code"] for item in row["policy_results"]})
 
 if __name__ == "__main__":
     unittest.main()
