@@ -45,6 +45,75 @@ def _compare_collected_boundary(previous, following, transfers, instruction_regi
     return results
 
 
+def _reconcile_closed_edge_findings(handoffs, enhanced, boundaries, registry):
+    """Resolve only direct ancestry and lifecycle claims covered by closure."""
+    by_id = {hop["sent"]["handoff_id"]: (hop, edge)
+             for hop, edge in zip(handoffs, enhanced)}
+    covered_events = {}
+    covered_lineage = {}
+    for boundary in boundaries:
+        left, right = boundary["incoming_handoff_id"], boundary["outgoing_handoff_id"]
+        aid = boundary["artifact_id"]
+        record = registry.get(boundary["grant_id"])
+        context = record["context"]
+        instruction = record["grant"]["body"]["instruction"]
+        before = record["before_capture"]["arrival"]
+        after = record["after_capture"]["dispatch"]
+        for hid, role, observed in ((left, "received", before), (right, "sent", after)):
+            hop, _ = by_id[hid]
+            for event in hop[role].get("lifecycle_events", []):
+                if (all(event.get(k) == context[k] for k in
+                        ("artifact_id", "step_id", "event_type", "event_id", "policy_ref"))
+                        and event.get("transform_id") == instruction["parameters"]["transform_id"]
+                        and event.get("artifact_version_id", observed["artifact_version_id"])
+                        == observed["artifact_version_id"]):
+                    covered_events.setdefault(hid, set()).add((role, event["event_id"]))
+        # A direct, authenticated parent is sufficient only for this simple
+        # ancestry. Extra parents, derivations and replacements remain unknown.
+        old, new = before["artifact_version_id"], after["artifact_version_id"]
+        prior = [a for role in ("sent", "received") for a in by_id[left][0][role]["artifacts"]
+                 if a["artifact_id"] == aid]
+        if (len(prior) == 2 and all(
+                a["artifact_version_id"] == old and not a.get("parent_version_ids")
+                and not a.get("derived_from_artifact_ids") and not a.get("replaces_artifact_id")
+                for a in prior)):
+            covered_lineage.setdefault(right, set()).add((aid, new, old))
+    for hid, (hop, edge) in by_id.items():
+        if edge["verdict"] != "UNKNOWN":
+            continue
+        events = [(role, e) for role in ("sent", "received")
+                  for e in hop[role].get("lifecycle_events", [])
+                  if e.get("event_type") in ("modified", "rejected", "retired", "replaced")]
+        claims = [a for role in ("sent", "received") for a in hop[role]["artifacts"]
+                  if a.get("parent_version_ids") or a.get("derived_from_artifact_ids")
+                  or a.get("replaces_artifact_id")]
+        def resolved(issue):
+            if issue.get("code") != "UNVERIFIABLE" or issue.get("verdict") != "UNKNOWN":
+                return False
+            if issue.get("explanation") == "Policy grant not independently supplied":
+                relevant = [(role, e) for role, e in events
+                            if e["artifact_id"] == issue.get("artifact_id")]
+                return bool(relevant) and all(
+                    (role, e["event_id"]) in covered_events.get(hid, set())
+                    for role, e in relevant)
+            if issue.get("explanation") == "Lineage history unavailable":
+                return bool(claims) and all(
+                    len(a.get("parent_version_ids", [])) == 1
+                    and not a.get("derived_from_artifact_ids") and not a.get("replaces_artifact_id")
+                    and (a["artifact_id"], a["artifact_version_id"], a["parent_version_ids"][0])
+                    in covered_lineage.get(hid, set()) for a in claims)
+            return False
+        remaining = [issue for issue in edge["findings"] if not resolved(issue)]
+        if len(remaining) == len(edge["findings"]):
+            continue
+        edge["findings"] = remaining
+        if (not any(i.get("verdict") in ("UNKNOWN", "ALERT", "ERROR") for i in remaining)
+                and edge.get("transfer_result", {}).get("status") == "VERIFIED"
+                and not any(v in ("UNKNOWN", "ALERT", "ERROR") for k, v in edge.items()
+                            if k.endswith("_status"))):
+            edge["verdict"] = "PASS"
+
+
 def _dag_collected_boundaries(handoffs):
     """Use the final validated attempt on each declared edge."""
     final = {}
@@ -183,6 +252,10 @@ def compare_journey_complete_validated(
                     for aid, entry in boundary["artifacts"].items()
                     if entry["status"] == "VERIFIED"
                     and entry["code"] == "CLOSED_BOUNDARY_REFERENCE_MATCH"]
+                if instruction_registry is not None:
+                    _reconcile_closed_edge_findings(
+                        handoffs, enhanced, result["verified_transformation_boundaries"],
+                        instruction_registry)
                 verified_boundaries = {
                     (entry["incoming_handoff_id"], entry["outgoing_handoff_id"],
                      entry["artifact_id"])
