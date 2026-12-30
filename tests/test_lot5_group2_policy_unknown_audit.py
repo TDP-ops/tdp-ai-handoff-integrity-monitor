@@ -76,6 +76,27 @@ def replay_authority_cases():
                                                 "contract_id", "contract_version")},
                     **{k: event[k] for k in ("policy_ref", "step_id", "artifact_id",
                                             "event_type", "event_id")})
+        # The replacement replay now supplies both independently materialized
+        # files to the existing comparator. File paths alone do not establish
+        # authenticated replacement custody.
+        if name == "permitted_replacement_untrusted_grant":
+            from tempfile import TemporaryDirectory
+            with TemporaryDirectory() as folder:
+                plan, sent, received, files = prepare_replacement_byte_evidence(folder)
+                result = compare_handoff_with_policy_validated(
+                    plan, sent, received, policy_approvals=approvals,
+                    trusted_issuer_keys={("ISSUER", "KEY"): key.public_key().public_bytes(
+                        Encoding.Raw, PublicFormat.Raw)},
+                    issuer_policy_scope={"ISSUER": scope},
+                    revoked_policy_refs=set(), revoked_issuer_keys=set(),
+                    sender_files=files["sent"], receiver_files=files["received"],
+                    **historical_options)
+            rows.append({"case": name, "verdict": result["verdict"],
+                         "policy_status": result["policy_status"],
+                         "policy_results": result["policy_results"],
+                         "findings": result.get("findings", []),
+                         "added_evidence": ["signed_authority", "distinct_local_before_after_bytes"]})
+            continue
         result = compare_handoff_with_policy_validated(
             plan, sent, received, policy_approvals=approvals,
             trusted_issuer_keys={("ISSUER", "KEY"): key.public_key().public_bytes(
