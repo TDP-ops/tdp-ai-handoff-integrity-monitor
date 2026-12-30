@@ -208,6 +208,77 @@ def prepare_authenticated_version_change(folder, *, case="declared_version_chang
                                ["signed_instruction", "synthetic_png_before_after"])
 
 
+
+def replay_authenticated_modification(case, folder):
+    """Execute at B after authenticated arrival, then independently verify C."""
+    from pathlib import Path
+    from handoff_monitor import (InstructionRegistry, verify_collected_transfers,
+                                 execute_authorized_transformation)
+    from scripts.compare_lot4_enriched_unknowns import prepare_authenticated_replay
+    from test_png_transform_integrity import png
+    replay = prepare_authenticated_version_change(folder, case=case)
+    plan, hops = replay["plan"], replay["hops"]
+    incoming, outgoing = (hop["sent"] for hop in hops)
+    first_id, second_id = incoming["handoff_id"], outgoing["handoff_id"]
+    expected = replay["trust"]["expected"]
+    trust = {k: v for k, v in replay["trust"].items() if k != "expected"}
+    aid = expected["artifact_id"]
+    registry = InstructionRegistry(plan["run_id"])
+    grant = replay["grant"]
+    gid = grant["body"]["grant_id"]
+    registered = registry.register(grant, **replay["trust"])
+    if registered["status"] != "REGISTERED":
+        raise AssertionError(registered)
+    action = {k: expected[k] for k in (
+        "step_id", "artifact_id", "event_type", "event_id", "policy_ref")}
+    action.update(transform_id=replay["instruction"]["parameters"]["transform_id"],
+                  instruction=replay["instruction"])
+    source = replay["paths"][first_id]
+    b_path, c_path = Path(folder)/"arrival-b.png", Path(folder)/"arrival-c.png"
+    def receive_b(buffer):
+        b_path.write_bytes(buffer[0])
+        return b_path.read_bytes()
+    def receive_c(buffer):
+        c_path.write_bytes(buffer[0])
+        return c_path.read_bytes()
+    transfers = {(first_id, aid): (source, receive_b),
+                 (second_id, aid): (b_path, receive_c)}
+    evidence = {first_id: {"sender_files": {aid: source}},
+                second_id: {"sender_files": {aid: b_path}}}
+    execution = []
+    def after_handoff(hop, sources, transport_registry, senders, receivers):
+        if hop["sent"]["handoff_id"] != first_id:
+            return
+        prefix = verify_collected_transfers(
+            dict(plan, steps=plan["steps"][:2], contracts=plan["contracts"][:1]),
+            hops[:1], sources=sources, registry=transport_registry,
+            sender_ids_by_handoff=senders, receiver_ids_by_handoff=receivers,
+            file_evidence={first_id: evidence[first_id]})
+        observation = prefix["transfer_result"]["artifacts"][aid]
+        def execute(raw):
+            if raw != png([0]*27):
+                raise ValueError("Unexpected input bytes")
+            return png([1]+[0]*26)
+        result = execute_authorized_transformation(
+            instruction_registry=registry, grant_id=gid, source_file=b_path,
+            incoming=observation, plan=plan, handoff=incoming, action=action,
+            execute=execute, expected_agent_id="B", **trust)
+        execution.append(result["status"])
+        if result["status"] != "EXECUTED_UNVERIFIED":
+            raise AssertionError(result)
+        b_path.write_bytes(result["output"])
+    config = prepare_authenticated_replay(plan, hops, transfers, folder,
+                                          after_handoff=after_handoff)
+    result = verify_collected_transfers(plan, hops, **config,
+        file_evidence=evidence, instruction_registry=registry)
+    return dict(case=case, verdict=result["verdict"],
+                findings=result.get("findings", []),
+                execution=execution, registry_state=registry.get(gid)["state"],
+                references=result.get("validated_transformation_references", []),
+                closure_results=result.get("instruction_closure_results", []),
+                added_evidence=replay["added_evidence"])
+
+
 class AuthenticatedVersionPreparationTests(unittest.TestCase):
     def test_version_change_preparation(self):
         from tempfile import TemporaryDirectory
@@ -256,6 +327,16 @@ class AuthenticatedVersionPreparationTests(unittest.TestCase):
                 replay["plan"]["run_id"]).register(replay["grant"], **replay["trust"])["status"])
             self.assertEqual(["A", "B", "C"], replay["plan"]["steps"])
             self.assertNotIn("synthetic_transform_id", replay["added_evidence"])
+
+    def test_authenticated_modification_replays(self):
+        from tempfile import TemporaryDirectory
+        for case in ("declared_version_change_untrusted", "matching_transform_untrusted",
+                     "matching_interhop_transform_untrusted"):
+            with self.subTest(case=case), TemporaryDirectory() as folder:
+                row = replay_authenticated_modification(case, folder)
+                self.assertEqual(["EXECUTED_UNVERIFIED"], row["execution"])
+                self.assertEqual("CLOSED", row["registry_state"], row)
+                self.assertEqual(1, len(row["references"]), row)
 
 if __name__ == "__main__":
     unittest.main()
