@@ -56,12 +56,15 @@ def replay_authority_cases():
     from handoff_monitor.policy_handoff import compare_handoff_with_policy_validated
     from test_lot4_adversarial_lifecycle import lifecycle_case
 
-    cases = [("permitted_replacement_untrusted_grant", replacement_baseline())]
-    cases.extend((name, lifecycle_case(name)) for name in LIFECYCLE)
-    cases.extend((name, lifecycle_case(baseline))
-                 for name, baseline, _ in GRANT_ABSTENTIONS)
+    from test_lot4_adversarial_replacements import GRANTS
+
+    cases = [("permitted_replacement_untrusted_grant", replacement_baseline(),
+              {"policy_grants": GRANTS})]
+    cases.extend((name, lifecycle_case(name), {}) for name in LIFECYCLE)
+    cases.extend((name, lifecycle_case(baseline), {"policy_grants": grants})
+                 for name, baseline, grants in GRANT_ABSTENTIONS)
     rows = []
-    for name, (plan, sent, received) in cases:
+    for name, (plan, sent, received), historical_options in cases:
         key = Ed25519PrivateKey.generate()
         approvals, scope = {}, set()
         for role, manifest in (("sent", sent), ("received", received)):
@@ -78,10 +81,12 @@ def replay_authority_cases():
             trusted_issuer_keys={("ISSUER", "KEY"): key.public_key().public_bytes(
                 Encoding.Raw, PublicFormat.Raw)},
             issuer_policy_scope={"ISSUER": scope},
-            revoked_policy_refs=set(), revoked_issuer_keys=set())
+            revoked_policy_refs=set(), revoked_issuer_keys=set(),
+            **historical_options)
         rows.append({"case": name, "verdict": result["verdict"],
                      "policy_status": result["policy_status"],
-                     "policy_results": result["policy_results"]})
+                     "policy_results": result["policy_results"],
+                     "findings": result.get("findings", [])})
     return rows
 
 
