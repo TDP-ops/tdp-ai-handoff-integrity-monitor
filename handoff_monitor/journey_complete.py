@@ -171,6 +171,18 @@ def compare_journey_complete_validated(
                                                                instruction_registry)}
                     for previous, following in boundaries]
                 continuity = result["transfer_continuity_results"]
+                # Preserve exact boundary identity alongside the independently
+                # verified closed reference. Do not change verdicts here.
+                result["verified_transformation_boundaries"] = [
+                    {"incoming_handoff_id": boundary["incoming_handoff_id"],
+                     "outgoing_handoff_id": boundary["outgoing_handoff_id"],
+                     "artifact_id": aid,
+                     "grant_id": entry["grant_id"],
+                     "reference": dict(entry["reference"])}
+                    for boundary in continuity
+                    for aid, entry in boundary["artifacts"].items()
+                    if entry["status"] == "VERIFIED"
+                    and entry["code"] == "CLOSED_BOUNDARY_REFERENCE_MATCH"]
                 boundary_statuses = []
                 for boundary in continuity:
                     artifact_statuses = [entry["status"]
