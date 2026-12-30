@@ -394,7 +394,7 @@ class AuthenticatedVersionPreparationTests(unittest.TestCase):
                 self.assertEqual("UNKNOWN", row["verdict"], row)
                 self.assertEqual("UNKNOWN", row["policy_status"], row)
                 self.assertIn("TRANSFORM_EVIDENCE_MISSING",
-                              {item["code"] for item in row["policy_results"]})
+                              {item["code"] for item in row["policy_results"].values()})
 
 if __name__ == "__main__":
     unittest.main()
