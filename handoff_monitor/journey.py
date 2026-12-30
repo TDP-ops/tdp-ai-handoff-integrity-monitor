@@ -111,8 +111,11 @@ def compare_journey(plan, handoffs, *, file_evidence=None):
                         else:
                             for event in events:
                                 issues.extend(check_transform_declaration(event, contracts[0]))
-                            issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid,
-                                                  "Version transition declared but not authenticated"))
+                            issue = finding("UNVERIFIABLE", "UNKNOWN", aid,
+                                            "Version transition declared but not authenticated")
+                            issue["incoming_handoff_id"] = earlier["handoff_id"]
+                            issue["outgoing_handoff_id"] = now["handoff_id"]
+                            issues.append(issue)
                     if old_v == new_v and (earlier_art.get("content_sha256") and now_art.get("content_sha256")
                             and earlier_art["content_sha256"] != now_art["content_sha256"]):
                         issues.append(finding("ARTIFACT_ID_COLLISION", "ALERT", aid,
