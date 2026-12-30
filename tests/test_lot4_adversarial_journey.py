@@ -159,6 +159,13 @@ class AdversarialJourneyTests(unittest.TestCase):
 
 
     def test_execute_at_authenticated_intermediate_step(self):
+        for output, valid in ((b"Y\n2\n", True),
+                              (b"X,Y\n1,2\n", False),
+                              (b"Y\n9\n", False)):
+            with self.subTest(output=output):
+                self._exercise_authenticated_intermediate_step(output, valid)
+
+    def _exercise_authenticated_intermediate_step(self, output, valid):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
         from handoff_monitor import (InstructionRegistry, verify_collected_transfers,
@@ -233,7 +240,6 @@ class AdversarialJourneyTests(unittest.TestCase):
                 sent["artifacts"][0]["artifact_version_id"] + "-NEXT")
             plan["steps"].append("D")
             plan["contracts"].append(third_contract)
-            output = b"Y\n2\n"
             for role in ("sent", "received"):
                 third[role].update(handoff_id="H-C-D", contract_id="C-C-D",
                                    from_step="C", to_step="D",
@@ -274,7 +280,7 @@ class AdversarialJourneyTests(unittest.TestCase):
                 self.assertEqual("VERIFIED", observation["status"], result)
                 def execute(data):
                     calls.append(data)
-                    return b"Y\n2\n"
+                    return output
                 kwargs = dict(instruction_registry=registry, grant_id=gid,
                               source_file=c_path, incoming=observation, plan=plan,
                               handoff=incoming, action=action, execute=execute, **trust)
@@ -290,13 +296,20 @@ class AdversarialJourneyTests(unittest.TestCase):
                                                   after_handoff=after_handoff)
             result = verify_collected_transfers(plan, hops, **config,
                 file_evidence=evidence, instruction_registry=registry)
-            self.assertEqual("CLOSED", registry.get(gid)["state"], result)
-            references = result["validated_transformation_references"]
-            self.assertEqual(1, len(references))
-            self.assertEqual(hashlib.sha256(d_path.read_bytes()).hexdigest(),
-                             references[0]["content_sha256"])
+            if valid:
+                self.assertEqual("CLOSED", registry.get(gid)["state"], result)
+                references = result["validated_transformation_references"]
+                self.assertEqual(1, len(references))
+                self.assertEqual(hashlib.sha256(d_path.read_bytes()).hexdigest(),
+                                 references[0]["content_sha256"])
+            else:
+                self.assertEqual("ALERT", result["verdict"], result)
+                self.assertEqual("EXECUTING", registry.get(gid)["state"], result)
+                self.assertFalse(result.get("validated_transformation_references"))
+                self.assertTrue(any(item["status"] == "ALERT"
+                                    for item in result["instruction_closure_results"]), result)
             self.assertEqual([raw], calls)
-            self.assertEqual(b"Y\n2\n", c_path.read_bytes())
+            self.assertEqual(output, c_path.read_bytes())
             self.assertEqual(output, d_path.read_bytes())
 
     def test_signed_instruction_targets_only_c(self):
