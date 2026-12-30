@@ -273,6 +273,15 @@ def replay_authenticated_modification(case, folder):
         file_evidence=evidence, instruction_registry=registry)
     return dict(case=case, verdict=result["verdict"],
                 findings=result.get("findings", []),
+                edge_diagnostics=[
+                    {"verdict": edge["verdict"],
+                     "findings": [issue for issue in edge.get("findings", [])
+                                  if issue.get("verdict") != "PASS"],
+                     "statuses": {key: value for key, value in edge.items()
+                                  if key.endswith("_status")}}
+                    for edge in result.get("handoffs", [])],
+                transfer_status=result.get("transfer_journey_status"),
+                continuity_status=result.get("transfer_continuity_status"),
                 execution=execution, registry_state=registry.get(gid)["state"],
                 references=result.get("validated_transformation_references", []),
                 closure_results=result.get("instruction_closure_results", []),
