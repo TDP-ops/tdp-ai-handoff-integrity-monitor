@@ -124,5 +124,74 @@ class Group2UnknownAudit(unittest.TestCase):
         self.assertTrue(all(row["verdict"] == "UNKNOWN" for row in rows), rows)
 
 
+
+def prepare_authenticated_version_change(folder):
+    """Enrich only the synthetic replay, never the historical fixture."""
+    import hashlib
+    from pathlib import Path
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from handoff_monitor.policy_evidence import sign_policy_grant
+    from test_lot4_version_transitions import version_case
+    from test_png_transform_integrity import png
+
+    plan, hops = version_case("declared_version_change_untrusted")
+    event = hops[1]["sent"]["lifecycle_events"][0]
+    transform_id = "REPLAY-PNG-REPLACE"
+    event["transform_id"] = transform_id
+    for contract in plan["contracts"]:
+        if "modified" not in contract["allowed_lifecycle_events"]:
+            contract["allowed_lifecycle_events"].append("modified")
+        contract.setdefault("allowed_transforms", []).append(transform_id)
+    before, after = png([0]*27), png([1]+[0]*26)
+    paths = {}
+    for index, raw in enumerate((before, after)):
+        path = Path(folder) / ("version-" + str(index+1) + ".png")
+        path.write_bytes(raw)
+        paths[hops[index]["sent"]["handoff_id"]] = path
+        for role in ("sent", "received"):
+            hops[index][role]["artifacts"][0].update(
+                content_sha256=hashlib.sha256(raw).hexdigest(),
+                size_bytes=len(raw), checks={"exact_bytes": True})
+    incoming = hops[0]["sent"]
+    expected = {k: incoming[k] for k in (
+        "run_id", "handoff_id", "contract_id", "contract_version")}
+    expected.update({k: event[k] for k in (
+        "step_id", "artifact_id", "event_type", "event_id", "policy_ref")})
+    instruction = dict(agent_id=event["step_id"], operation="replace",
+                       parameters={"transform_id": transform_id, "format": "png",
+                                   "replacements": {"pixel:0:0": [1,0,0]}},
+                       limits={}, required=["pixel:0:0"], permitted=[],
+                       protected=["pixel:1:0"])
+    key = Ed25519PrivateKey.generate()
+    grant = sign_policy_grant(private_key=key, issuer_id="REPLAY-ISSUER",
+                              key_id="REPLAY-KEY", **expected, instruction=instruction)
+    trust = dict(expected=expected, trusted_issuer_keys={
+        ("REPLAY-ISSUER", "REPLAY-KEY"): key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw)},
+        issuer_policy_scope={"REPLAY-ISSUER": {event["policy_ref"]}},
+        revoked_policy_refs=set(), revoked_issuer_keys=set())
+    return dict(plan=plan, hops=hops, paths=paths, grant=grant,
+                trust=trust, instruction=instruction,
+                added_evidence=["synthetic_transform_id", "signed_instruction",
+                                "synthetic_png_before_after"])
+
+
+class AuthenticatedVersionPreparationTests(unittest.TestCase):
+    def test_version_change_preparation(self):
+        from tempfile import TemporaryDirectory
+        from handoff_monitor.instruction_registry import InstructionRegistry
+        from test_lot4_version_transitions import version_case
+        with TemporaryDirectory() as folder:
+            replay = prepare_authenticated_version_change(folder)
+            registry = InstructionRegistry(replay["plan"]["run_id"])
+            self.assertEqual("REGISTERED", registry.register(
+                replay["grant"], **replay["trust"])["status"])
+            self.assertEqual(2, len(replay["paths"]))
+            self.assertNotEqual(*[p.read_bytes() for p in replay["paths"].values()])
+            _, original = version_case("declared_version_change_untrusted")
+            self.assertNotIn("transform_id", original[1]["sent"]["lifecycle_events"][0])
+
+
 if __name__ == "__main__":
     unittest.main()
