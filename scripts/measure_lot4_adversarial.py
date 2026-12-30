@@ -190,6 +190,7 @@ def run(*, include_reception_replay=False):
     report = score_rows(rows)
     if include_reception_replay:
         report["authenticated_reception_replay"] = reception_replay_report(rows)
+        report["authenticated_group2_replay"] = group2_replay_report(rows)
     print(json.dumps(report, indent=2, sort_keys=True))
     expected = {"TP": 69, "FP": 0, "FN": 0, "TN": 20,
                 "unknown_violation": 0, "unknown_clean": 0,
@@ -230,6 +231,41 @@ def reception_replay_report(rows):
     return {"scope": "synthetic_authenticated_local_reception",
             "cases": results,
             "historical_scores_unchanged": True}
+
+
+def group2_replay_report(rows):
+    """Replay the eleven historical policy cases without changing baseline scores."""
+    import tempfile
+    from test_lot5_group2_policy_unknown_audit import (
+        GROUPS, replay_authority_cases, replay_authenticated_modification,
+        replay_missing_transform_identifiers)
+
+    historical = {row["case"]: row["verdict"] for row in rows}
+    groups = {name: group for group, entries in GROUPS.items()
+              for name, _ in entries}
+    results = replay_authority_cases()
+    for name, _ in GROUPS["change_execution_unverified"]:
+        with tempfile.TemporaryDirectory() as folder:
+            results.append(replay_authenticated_modification(name, folder))
+    results.extend(replay_missing_transform_identifiers())
+    if len(results) != 11 or len(groups) != 11 or {r["case"] for r in results} != set(groups):
+        raise AssertionError("Expected exactly eleven distinct group 2 cases")
+    output = []
+    for row in results:
+        name = row["case"]
+        if historical.get(name) != "UNKNOWN":
+            raise AssertionError("Missing historical UNKNOWN: " + name)
+        # Policy results are keyed by event identifiers, not a JSON array.
+        details = dict(row)
+        after = details.pop("verdict")
+        if "policy_results" in details:
+            details["policy_results"] = [
+                {"event_key": str(key), "result": value}
+                for key, value in details["policy_results"].items()]
+        output.append(dict(details, group=groups[name], before=historical[name],
+                           after=after))
+    return {"scope": "synthetic_group2_evidence_replay",
+            "historical_scores_unchanged": True, "cases": output}
 
 
 def score_rows(rows):
