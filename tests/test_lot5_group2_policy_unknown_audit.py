@@ -107,8 +107,16 @@ class Group2UnknownAudit(unittest.TestCase):
                          {row["case"] for row in rows})
         for row in rows:
             with self.subTest(case=row["case"]):
-                self.assertEqual("VERIFIED_POLICY_AUTHORIZATIONS",
-                                 row["policy_status"], row)
+                # A signed event grant alone cannot establish a modification
+                # whose historical declaration has no transform identifier.
+                if row["case"] in ("declared_modification_untrusted",
+                                   "modification_matching_untrusted_grant"):
+                    self.assertEqual("UNKNOWN", row["policy_status"], row)
+                    self.assertEqual({"TRANSFORM_EVIDENCE_MISSING"},
+                                     {r["code"] for r in row["policy_results"].values()})
+                else:
+                    self.assertEqual("VERIFIED_POLICY_AUTHORIZATIONS",
+                                     row["policy_status"], row)
                 self.assertEqual("UNKNOWN", row["verdict"], row)
 
     def test_original_untrusted_claims_do_not_become_pass(self):
