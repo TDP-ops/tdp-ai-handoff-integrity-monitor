@@ -125,7 +125,7 @@ class Group2UnknownAudit(unittest.TestCase):
 
 
 
-def prepare_authenticated_version_change(folder):
+def prepare_authenticated_version_change(folder, *, case="declared_version_change_untrusted"):
     """Enrich only the synthetic replay, never the historical fixture."""
     import hashlib
     from pathlib import Path
@@ -135,14 +135,40 @@ def prepare_authenticated_version_change(folder):
     from test_lot4_version_transitions import version_case
     from test_png_transform_integrity import png
 
-    plan, hops = version_case("declared_version_change_untrusted")
+    if case == "matching_transform_untrusted":
+        import copy
+        from test_lot4_transform_policy import single_case
+        plan, sent, received = single_case(case)
+        event = received["lifecycle_events"][0]
+        plan["steps"].append("C")
+        contract = copy.deepcopy(plan["contracts"][0])
+        contract.update(contract_id="C-B-C", from_step="B", to_step="C")
+        aid = event["artifact_id"]
+        parent = sent["artifacts"][0]["artifact_version_id"]
+        version = parent + "-REPLAY-NEXT"
+        contract["accepted_versions"][aid].append(version)
+        plan["contracts"].append(contract)
+        outgoing = {"sent": copy.deepcopy(sent), "received": copy.deepcopy(received)}
+        for role, manifest in outgoing.items():
+            manifest.update(handoff_id="H-B-C", contract_id="C-B-C",
+                            from_step="B", to_step="C", event_id="E-REPLAY-" + role.upper(),
+                            lifecycle_events=[])
+            manifest["artifacts"][0].update(artifact_version_id=version,
+                                             parent_version_ids=[parent])
+        outgoing["sent"]["lifecycle_events"] = [dict(event, artifact_version_id=version)]
+        hops = [{"sent": sent, "received": received}, outgoing]
+    elif case == "declared_version_change_untrusted":
+        plan, hops = version_case(case)
+    else:
+        raise ValueError(case)
     event = hops[1]["sent"]["lifecycle_events"][0]
-    transform_id = "REPLAY-PNG-REPLACE"
+    transform_id = event.get("transform_id", "REPLAY-PNG-REPLACE")
     event["transform_id"] = transform_id
     for contract in plan["contracts"]:
         if "modified" not in contract["allowed_lifecycle_events"]:
             contract["allowed_lifecycle_events"].append("modified")
-        contract.setdefault("allowed_transforms", []).append(transform_id)
+        if transform_id not in contract.setdefault("allowed_transforms", []):
+            contract["allowed_transforms"].append(transform_id)
     before, after = png([0]*27), png([1]+[0]*26)
     paths = {}
     for index, raw in enumerate((before, after)):
@@ -173,8 +199,9 @@ def prepare_authenticated_version_change(folder):
         revoked_policy_refs=set(), revoked_issuer_keys=set())
     return dict(plan=plan, hops=hops, paths=paths, grant=grant,
                 trust=trust, instruction=instruction,
-                added_evidence=["synthetic_transform_id", "signed_instruction",
-                                "synthetic_png_before_after"])
+                added_evidence=(["synthetic_transform_id"] if case == "declared_version_change_untrusted"
+                                else ["synthetic_outgoing_handoff"]) +
+                               ["signed_instruction", "synthetic_png_before_after"])
 
 
 class AuthenticatedVersionPreparationTests(unittest.TestCase):
@@ -192,6 +219,20 @@ class AuthenticatedVersionPreparationTests(unittest.TestCase):
             _, original = version_case("declared_version_change_untrusted")
             self.assertNotIn("transform_id", original[1]["sent"]["lifecycle_events"][0])
 
+
+    def test_matching_transform_preparation(self):
+        from tempfile import TemporaryDirectory
+        from handoff_monitor.instruction_registry import InstructionRegistry
+        with TemporaryDirectory() as folder:
+            replay = prepare_authenticated_version_change(
+                folder, case="matching_transform_untrusted")
+            self.assertEqual("TRANSFORM-APPROVED",
+                             replay["instruction"]["parameters"]["transform_id"])
+            self.assertEqual("TRANSFORM-APPROVED",
+                             replay["hops"][0]["received"]["lifecycle_events"][0]["transform_id"])
+            self.assertEqual("REGISTERED", InstructionRegistry(
+                replay["plan"]["run_id"]).register(replay["grant"], **replay["trust"])["status"])
+            self.assertEqual(["A", "B", "C"], replay["plan"]["steps"])
 
 if __name__ == "__main__":
     unittest.main()
