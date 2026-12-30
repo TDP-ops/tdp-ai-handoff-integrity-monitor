@@ -183,6 +183,22 @@ def compare_journey_complete_validated(
                     for aid, entry in boundary["artifacts"].items()
                     if entry["status"] == "VERIFIED"
                     and entry["code"] == "CLOSED_BOUNDARY_REFERENCE_MATCH"]
+                verified_boundaries = {
+                    (entry["incoming_handoff_id"], entry["outgoing_handoff_id"],
+                     entry["artifact_id"])
+                    for entry in result["verified_transformation_boundaries"]}
+                # Supersede only the legacy finding for this exact proven
+                # transition. Preserve all unrelated findings and ALERTs.
+                result["findings"] = [
+                    issue for issue in result["findings"]
+                    if not (
+                        issue.get("code") == "UNVERIFIABLE"
+                        and issue.get("verdict") == "UNKNOWN"
+                        and issue.get("explanation") ==
+                        "Version transition declared but not authenticated"
+                        and (issue.get("incoming_handoff_id"),
+                             issue.get("outgoing_handoff_id"),
+                             issue.get("artifact_id")) in verified_boundaries)]
                 boundary_statuses = []
                 for boundary in continuity:
                     artifact_statuses = [entry["status"]
