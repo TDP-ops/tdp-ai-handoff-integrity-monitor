@@ -384,6 +384,9 @@ class AuthenticatedVersionPreparationTests(unittest.TestCase):
                 self.assertEqual(["EXECUTED_UNVERIFIED"], row["execution"])
                 self.assertEqual("CLOSED", row["registry_state"], row)
                 self.assertEqual(1, len(row["references"]), row)
+                self.assertEqual("PASS", row["verdict"], row)
+                self.assertFalse(any(issue.get("verdict") in ("UNKNOWN", "ALERT")
+                                     for issue in row["findings"]), row)
 
     def test_missing_transform_identifiers_remain_unverified(self):
         rows = replay_missing_transform_identifiers()
