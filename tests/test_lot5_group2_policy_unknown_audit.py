@@ -90,7 +90,42 @@ def replay_authority_cases():
     return rows
 
 
+def prepare_replacement_byte_evidence(folder):
+    """Materialize distinct old/new PNG artifacts for the replacement replay."""
+    import hashlib
+    from pathlib import Path
+    from test_png_transform_integrity import png
+    plan, sent, received = replacement_baseline()
+    files = {}
+    for role, manifest, raw in (
+            ("sent", sent, png([0] * 27)),
+            ("received", received, png([1] + [0] * 26))):
+        artifact = manifest["artifacts"][0]
+        path = Path(folder) / (role + "-replacement.png")
+        path.write_bytes(raw)
+        artifact["content_sha256"] = hashlib.sha256(raw).hexdigest()
+        artifact["size_bytes"] = len(raw)
+        artifact["observation"]["access"] = "readable"
+        artifact["checks"] = {"exact_bytes": True}
+        files[role] = {artifact["artifact_id"]: path}
+    return plan, sent, received, files
+
+
 class Group2UnknownAudit(unittest.TestCase):
+    def test_replacement_replay_materializes_distinct_bytes(self):
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            plan, sent, received, files = prepare_replacement_byte_evidence(folder)
+            old, new = sent["artifacts"][0], received["artifacts"][0]
+            self.assertEqual(old["artifact_id"], new["replaces_artifact_id"])
+            self.assertNotEqual(old["artifact_id"], new["artifact_id"])
+            self.assertNotEqual(old["content_sha256"], new["content_sha256"])
+            for role, artifact in (("sent", old), ("received", new)):
+                raw = files[role][artifact["artifact_id"]].read_bytes()
+                self.assertEqual(artifact["content_sha256"], hashlib.sha256(raw).hexdigest())
+                self.assertEqual(artifact["size_bytes"], len(raw))
+
     def test_all_eleven_historical_cases_have_named_root_causes(self):
         rows = audit_group2()
         self.assertEqual(11, len(rows))
