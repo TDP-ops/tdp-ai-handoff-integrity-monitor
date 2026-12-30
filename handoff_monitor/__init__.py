@@ -450,24 +450,27 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
         if any(item["status"] == "VERIFIED" and item.get("state") == "CLOSED"
                for item in closures):
             refreshed = compare(True)
-            result["transfer_continuity_results"] = refreshed.get(
-                "transfer_continuity_results", [])
+            # Refresh the entire journey snapshot, not just its boundary list.
+            # Independent policy/protection/collection evidence is retained.
+            previous_verdict = result["verdict"]
+            pre_closure_findings = list(result.get("findings", []))
+            result.update(refreshed)
             result["post_closure_journey_verdict"] = refreshed["verdict"]
             # Preserve independent findings; replace only the journey findings
             # that the refreshed comparison actually resolved.
             original_journey_findings = journey_findings
-            independent = list(result.get("findings", []))
+            independent = list(pre_closure_findings)
             for issue in original_journey_findings:
                 if issue in independent:
                     independent.remove(issue)
             result["findings"] = list(refreshed.get("findings", [])) + independent
-            statuses = {item.get("status") for item in independent}
+            statuses = {item.get("verdict") for item in independent}
             statuses.update(item.get("status") for item in closures)
             statuses.add(refreshed["verdict"])
             if result.get("technical_errors"):
                 statuses.add("ERROR")
-            if result["verdict"] in ("ALERT", "ERROR"):
-                statuses.add(result["verdict"])
+            if previous_verdict in ("ALERT", "ERROR"):
+                statuses.add(previous_verdict)
             result["verdict"] = next(
                 (status for status in ("ALERT", "ERROR", "UNKNOWN")
                  if status in statuses), refreshed["verdict"])
