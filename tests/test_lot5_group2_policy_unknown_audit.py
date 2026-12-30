@@ -45,6 +45,46 @@ def audit_group2():
     ]
 
 
+def replay_authority_cases():
+    """Enrich each historical authority case with a synthetic trusted issuer.
+
+    Report authorization separately from the end-to-end verdict.
+    """
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from handoff_monitor.policy_evidence import sign_policy_grant
+    from handoff_monitor.policy_handoff import compare_handoff_with_policy_validated
+    from test_lot4_adversarial_lifecycle import lifecycle_case
+
+    cases = [("permitted_replacement_untrusted_grant", replacement_baseline())]
+    cases.extend((name, lifecycle_case(name)) for name in LIFECYCLE)
+    cases.extend((name, lifecycle_case(baseline))
+                 for name, baseline, _ in GRANT_ABSTENTIONS)
+    rows = []
+    for name, (plan, sent, received) in cases:
+        key = Ed25519PrivateKey.generate()
+        approvals, scope = {}, set()
+        for role, manifest in (("sent", sent), ("received", received)):
+            for event in manifest.get("lifecycle_events", []):
+                scope.add(event["policy_ref"])
+                approvals[(role, event["event_id"])] = sign_policy_grant(
+                    private_key=key, issuer_id="ISSUER", key_id="KEY",
+                    **{k: manifest[k] for k in ("run_id", "handoff_id",
+                                                "contract_id", "contract_version")},
+                    **{k: event[k] for k in ("policy_ref", "step_id", "artifact_id",
+                                            "event_type", "event_id")})
+        result = compare_handoff_with_policy_validated(
+            plan, sent, received, policy_approvals=approvals,
+            trusted_issuer_keys={("ISSUER", "KEY"): key.public_key().public_bytes(
+                Encoding.Raw, PublicFormat.Raw)},
+            issuer_policy_scope={"ISSUER": scope},
+            revoked_policy_refs=set(), revoked_issuer_keys=set())
+        rows.append({"case": name, "verdict": result["verdict"],
+                     "policy_status": result["policy_status"],
+                     "policy_results": result["policy_results"]})
+    return rows
+
+
 class Group2UnknownAudit(unittest.TestCase):
     def test_all_eleven_historical_cases_have_named_root_causes(self):
         rows = audit_group2()
@@ -55,6 +95,16 @@ class Group2UnknownAudit(unittest.TestCase):
              "change_execution_unverified": 3,
              "transform_identifier_missing": 2},
             {group: len(entries) for group, entries in GROUPS.items()})
+
+    def test_enriched_authority_replay_preserves_scope(self):
+        rows = replay_authority_cases()
+        self.assertEqual({name for name, _ in GROUPS["policy_authority_unverified"]},
+                         {row["case"] for row in rows})
+        for row in rows:
+            with self.subTest(case=row["case"]):
+                self.assertEqual("VERIFIED_POLICY_AUTHORIZATIONS",
+                                 row["policy_status"], row)
+                self.assertEqual("UNKNOWN", row["verdict"], row)
 
     def test_original_untrusted_claims_do_not_become_pass(self):
         rows = audit_group2()
