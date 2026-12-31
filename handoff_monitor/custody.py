@@ -382,6 +382,34 @@ def read_collected_transfer_checks(plan, sent, *, registry, artifact_id,
     return {"dispatch": dispatch, "arrival": arrival}
 
 
+def read_collected_rejection_check(*, registry, arrival, expected_sender_id,
+                                   expected_receiver_id):
+    """Retrieve rejection evidence bound to an authenticated arrival."""
+    from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+
+    if registry is None or arrival.get("authentication_status") != "VERIFIED_SIGNATURE":
+        return {"status": "UNKNOWN", "reason": "authenticated_arrival_unavailable"}
+    body = arrival.get("arrival", {}).get("body", {})
+    if body.get("code") != "ARRIVAL_OBSERVED" or not all(
+            field in body for field in TRANSFER_EVENT_CONTEXT_FIELDS):
+        return {"status": "UNKNOWN", "reason": "observed_arrival_unavailable"}
+    context = {field: body[field] for field in TRANSFER_EVENT_CONTEXT_FIELDS}
+    pair = registry.match_pending_transfer(
+        context=context, expected_sender_id=expected_sender_id,
+        expected_receiver_id=expected_receiver_id)
+    rejection = pair.get("evidence", {}).get("rejection")
+    if pair.get("status") == "ALERT":
+        return {"status": "ALERT", "reason": pair.get("reason")}
+    if not rejection or pair.get("checks", {}).get("rejection", {}).get(
+            "status") != "VERIFIED_SIGNATURE":
+        return {"status": "UNKNOWN", "reason": "rejection_evidence_unavailable"}
+    if any(rejection["body"].get(field) != body.get(field) for field in (
+            "arrival_id", "content_sha256", "size_bytes", "receiver_id")):
+        return {"status": "ALERT", "reason": "rejection_arrival_conflict"}
+    return {"status": "VERIFIED", "authentication_status": "VERIFIED_SIGNATURE",
+            "rejection": rejection}
+
+
 def correlate_collected_transfer_checks(checks):
     """Correlate independently authenticated, context-bound reports."""
     dispatch, arrival = checks["dispatch"], checks["arrival"]
