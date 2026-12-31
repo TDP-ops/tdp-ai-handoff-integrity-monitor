@@ -156,6 +156,51 @@ def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
             "signature": base64.b64encode(private_key.sign(payload)).decode("ascii")}
 
 
+
+REJECTION_DOMAIN = b"TDP-AI-HANDOFF-RECEIVER-REJECTION-V1\x00"
+
+
+def observe_rejection(*, plan, sent, artifact_id, receiver_id, key_id,
+                      private_key, receive, reject):
+    """Observe arrival and a subsequent application rejection separately.
+
+    The receiver-controlled reject callback receives the exact arrived bytes.
+    Only an explicit True result establishes a reported rejection; exceptions
+    and other outcomes do not. The signed report requires independent
+    verification before it can be used as evidence.
+    """
+    if not callable(receive) or not callable(reject):
+        raise TypeError("Receive and reject adapters must be callable")
+    data = None
+
+    def capture(handoff_id, aid):
+        nonlocal data
+        data = receive(handoff_id, aid)
+        return data
+
+    arrival = observe_arrival(
+        plan=plan, sent=sent, artifact_id=artifact_id, receiver_id=receiver_id,
+        key_id=key_id, private_key=private_key, receive=capture)
+    if arrival["body"]["code"] != "ARRIVAL_OBSERVED":
+        return arrival, None
+    try:
+        rejected = reject(data)
+    except Exception:
+        return arrival, None
+    if rejected is not True:
+        return arrival, None
+    body = dict(arrival["body"])
+    body.update(version="tdp-receiver-rejection-v1",
+                rejection_id="REJ-" + secrets.token_hex(16),
+                stage="receiver_rejection", code="ARTIFACT_REJECTED")
+    payload = REJECTION_DOMAIN + json.dumps(
+        body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+        allow_nan=False).encode("ascii")
+    return arrival, {"body": body,
+                     "signature": base64.b64encode(
+                         private_key.sign(payload)).decode("ascii")}
+
+
 def read_collected_arrival(*, registry, expected):
     """Read authenticated arrival evidence without invoking the receiver."""
     getter = getattr(registry, "get_pending_arrival", None)
