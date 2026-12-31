@@ -126,7 +126,7 @@ def prepare_replacement_byte_evidence(folder):
         path.write_bytes(raw)
         artifact["content_sha256"] = hashlib.sha256(raw).hexdigest()
         artifact["size_bytes"] = len(raw)
-        artifact["observation"]["access"] = "readable"
+        artifact["observation"]["access"] = "verified"
         artifact["checks"] = {"exact_bytes": True}
         files[role] = {artifact["artifact_id"]: path}
     return plan, sent, received, files
