@@ -447,10 +447,7 @@ class TransferLogCollector:
                     })
             authentication_results = []
             for event in normalized:
-                if event["stage"] == "receiver_rejection":
-                    # Do not checkpoint rejection evidence before registry support.
-                    outcome = {"status": "UNKNOWN", "reason": "rejection_authentication_pending"}
-                elif self._registry is None:
+                if self._registry is None:
                     outcome = {"status": "UNKNOWN", "reason": "authentication_not_configured"}
                 else:
                     try:
