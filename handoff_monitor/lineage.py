@@ -116,6 +116,30 @@ def check_transform_declaration(event, contract):
     return []
 
 
+def check_lifecycle_authorization(event, policy_grants):
+    """Check declared authorization separately from lifecycle event validation.
+
+    A matching grant does not establish event execution or issuer provenance.
+    """
+    issues = []
+    aid = event.get("artifact_id")
+    typ = event.get("event_type")
+    if event.get("authorized_by_policy") is False:
+        issues.append(finding("UNAUTHORIZED_REPLACEMENT" if typ == "replaced" else "UNDECLARED_REJECTION",
+                              "ALERT", aid, "Explicitly unauthorized event"))
+    elif policy_grants is None:
+        issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid, "Policy grant not independently supplied"))
+    elif (event.get("policy_ref"), typ, aid) not in policy_grants:
+        issues.append(finding("UNAUTHORIZED_REPLACEMENT" if typ == "replaced" else "UNDECLARED_REJECTION",
+                              "ALERT", aid, "No matching approved grant"))
+    else:
+        # The grant set is supplied by the caller; a matching tuple is not
+        # an authenticated issuer assertion, nor proof of its policy scope.
+        issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid,
+                              "Matching policy grant has unverified provenance"))
+    return issues
+
+
 def check_lifecycle(sent, received, contract, policy_grants=None):
     """Validate declared lifecycle events against a separately supplied grant set.
 
@@ -148,19 +172,7 @@ def check_lifecycle(sent, received, contract, policy_grants=None):
             continue
         if typ in ("rejected", "retired") and not event.get("reason"):
             issues.append(finding("UNDECLARED_REJECTION", "ALERT", aid, "Missing reason"))
-        if event.get("authorized_by_policy") is False:
-            issues.append(finding("UNAUTHORIZED_REPLACEMENT" if typ == "replaced" else "UNDECLARED_REJECTION",
-                                  "ALERT", aid, "Explicitly unauthorized event"))
-        elif policy_grants is None:
-            issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid, "Policy grant not independently supplied"))
-        elif (event.get("policy_ref"), typ, aid) not in policy_grants:
-            issues.append(finding("UNAUTHORIZED_REPLACEMENT" if typ == "replaced" else "UNDECLARED_REJECTION",
-                                  "ALERT", aid, "No matching approved grant"))
-        else:
-            # The grant set is supplied by the caller; a matching tuple is not
-            # an authenticated issuer assertion, nor proof of its policy scope.
-            issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid,
-                                  "Matching policy grant has unverified provenance"))
+        issues.extend(check_lifecycle_authorization(event, policy_grants))
         if typ == "replaced":
             old = event.get("replaces_artifact_id")
             if not old or old == aid:
