@@ -723,7 +723,8 @@ class ReceiverTrustRegistry:
             evidence = {}
             checks = {}
             roles = {"sender_dispatch": ("dispatch", "sender_id", expected_sender_id),
-                     "receiver_arrival": ("arrival", "receiver_id", expected_receiver_id)}
+                     "receiver_arrival": ("arrival", "receiver_id", expected_receiver_id),
+                     "receiver_rejection": ("rejection", "receiver_id", expected_receiver_id)}
             for stage, participant, raw, source_id, location in rows:
                 if stage not in roles:
                     return {"status": "ALERT", "reason": "unexpected_pending_stage"}
@@ -747,6 +748,14 @@ class ReceiverTrustRegistry:
                             "checks": checks}
                 evidence[name] = report
             missing = [name for name in ("dispatch", "arrival") if name not in evidence]
+            if "rejection" in evidence and "arrival" in evidence:
+                rejection = evidence["rejection"]["body"]
+                arrival = evidence["arrival"]["body"]
+                if (arrival["code"] != "ARRIVAL_OBSERVED"
+                        or any(rejection[field] != arrival[field] for field in (
+                            "arrival_id", "content_sha256", "size_bytes"))):
+                    return {"status": "ALERT", "reason": "rejection_arrival_conflict",
+                            "evidence": evidence, "checks": checks}
             if not missing:
                 dispatch = evidence["dispatch"]["body"]
                 arrival = evidence["arrival"]["body"]
