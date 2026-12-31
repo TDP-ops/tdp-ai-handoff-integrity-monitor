@@ -357,7 +357,7 @@ class ReceiverTrustRegistry:
         """Authenticate and atomically record a contextual transfer observation."""
         from .receiver_evidence import IDENTIFIER, DIGEST, MAX_BYTES, _crypto
         from .sender_adapter import DOMAIN, DISPATCH_DOMAIN
-        from .receiver_adapter import ARRIVAL_DOMAIN
+        from .receiver_adapter import ARRIVAL_DOMAIN, REJECTION_DOMAIN
 
         configs = {
             "sender_local_observation": (
@@ -372,6 +372,9 @@ class ReceiverTrustRegistry:
                 "arrival_id", "trusted_keys",
                 {"ARRIVAL_OBSERVED", "ARRIVAL_REJECTED", "ARRIVAL_SIZE_UNSUPPORTED",
                  "ARRIVAL_OUTCOME_UNKNOWN"}),
+            "receiver_rejection": (
+                REJECTION_DOMAIN, "tdp-receiver-rejection-v1", "receiver_id",
+                "rejection_id", "trusted_keys", {"ARTIFACT_REJECTED"}),
         }
         if stage not in configs:
             raise ValueError("Unsupported transfer stage")
@@ -390,6 +393,8 @@ class ReceiverTrustRegistry:
             fields.add("code")
         if stage == "sender_dispatch":
             fields.add("observation_id")
+        elif stage == "receiver_rejection":
+            fields.add("arrival_id")
         try:
             if not isinstance(report, dict) or set(report) != {"body", "signature"}:
                 raise ValueError("Invalid report")
@@ -434,7 +439,8 @@ class ReceiverTrustRegistry:
                     authorized = conn.execute(
                         "SELECT location,revoked FROM trusted_transfer_sources "
                         "WHERE source_id=? AND stage=? AND participant_id=? AND key_id=?",
-                        (source_id, stage, body[role], body["key_id"])).fetchone()
+                        (source_id, "receiver_arrival" if stage == "receiver_rejection" else stage,
+                         body[role], body["key_id"])).fetchone()
                     if authorized is None or authorized[0] != location or authorized[1]:
                         conn.rollback()
                         return {"status": "ALERT", "reason": "source_policy_mismatch"}
@@ -638,13 +644,15 @@ class ReceiverTrustRegistry:
         Do not consume replay history here: acceptance belongs to the subsequent
         correlation/recording step. Expected context is verifier-supplied.
         """
-        from .transport_adapter import normalize_dispatch_event, normalize_arrival_event
+        from .transport_adapter import (normalize_dispatch_event, normalize_arrival_event,
+                                        normalize_rejection_event)
         if not isinstance(candidate, dict):
             return {"status": "ALERT", "reason": "malformed_collected_event"}
         try:
             stage = candidate["stage"]
             normalize = {"sender_dispatch": normalize_dispatch_event,
-                         "receiver_arrival": normalize_arrival_event}[stage]
+                         "receiver_arrival": normalize_arrival_event,
+                         "receiver_rejection": normalize_rejection_event}[stage]
             original = candidate["original_record"]
             rebuilt = normalize({
                 "stage": stage, "code": candidate["code"],
@@ -656,7 +664,8 @@ class ReceiverTrustRegistry:
                 return {"status": "ALERT", "reason": "normalized_event_mismatch"}
             source = self.verify_transfer_source(
                 source_id=rebuilt["source_id"], observed_location=observed_location,
-                stage=stage, participant_id=rebuilt["participant_id"],
+                stage="receiver_arrival" if stage == "receiver_rejection" else stage,
+                participant_id=rebuilt["participant_id"],
                 key_id=rebuilt["key_id"])
             if source["status"] != "AUTHORIZED_SOURCE":
                 return source
