@@ -379,7 +379,16 @@ def read_collected_transfer_checks(plan, sent, *, registry, artifact_id,
     arrival = verify_collected_arrival(
         plan=plan, sent=sent, artifact_id=artifact_id,
         receiver_id=expected_receiver_id, registry=registry)
-    return {"dispatch": dispatch, "arrival": arrival}
+    checks = {"dispatch": dispatch, "arrival": arrival}
+    if registry is not None:
+        rejection = read_collected_rejection_check(
+            registry=registry, arrival=arrival,
+            expected_sender_id=expected_sender_id,
+            expected_receiver_id=expected_receiver_id)
+        # An absent optional rejection report is not a missing delivery stage.
+        if rejection["status"] != "UNKNOWN":
+            checks["rejection"] = rejection
+    return checks
 
 
 def read_collected_rejection_check(*, registry, arrival, expected_sender_id,
