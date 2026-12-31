@@ -313,6 +313,7 @@ def extract_transfer_events(records):
         "receiver_arrival": {
             "ARRIVAL_OBSERVED", "ARRIVAL_REJECTED",
             "ARRIVAL_SIZE_UNSUPPORTED", "ARRIVAL_OUTCOME_UNKNOWN"},
+        "receiver_rejection": {"ARTIFACT_REJECTED"},
     }
     events = []
     ignored = []
@@ -433,9 +434,11 @@ class TransferLogCollector:
             normalization_errors = []
             for event in extracted["events"]:
                 try:
-                    normalize = (normalize_dispatch_event
-                                 if event["stage"] == "sender_dispatch"
-                                 else normalize_arrival_event)
+                    normalize = {
+                        "sender_dispatch": normalize_dispatch_event,
+                        "receiver_arrival": normalize_arrival_event,
+                        "receiver_rejection": normalize_rejection_event,
+                    }[event["stage"]]
                     normalized.append(normalize(event))
                 except (ValueError, TypeError) as exc:
                     normalization_errors.append({
@@ -444,7 +447,10 @@ class TransferLogCollector:
                     })
             authentication_results = []
             for event in normalized:
-                if self._registry is None:
+                if event["stage"] == "receiver_rejection":
+                    # Do not checkpoint rejection evidence before registry support.
+                    outcome = {"status": "UNKNOWN", "reason": "rejection_authentication_pending"}
+                elif self._registry is None:
                     outcome = {"status": "UNKNOWN", "reason": "authentication_not_configured"}
                 else:
                     try:
@@ -508,6 +514,7 @@ TRANSFER_EVENT_CONTEXT_FIELDS = (
 TRANSFER_EVENT_STAGE_FIELDS = MappingProxyType({
     "sender_dispatch": ("sender_id", "dispatch_id", "observation_id"),
     "receiver_arrival": ("receiver_id", "arrival_id"),
+    "receiver_rejection": ("receiver_id", "rejection_id", "arrival_id"),
 })
 TRANSFER_EVENT_MEASUREMENT_FIELDS = ("content_sha256", "size_bytes")
 TRANSFER_EVENT_NORMALIZED_VERSION = "tdp-collected-transfer-event-v1"
@@ -585,6 +592,11 @@ def normalize_arrival_event(candidate):
     return _normalize_transfer_candidate(candidate, "receiver_arrival")
 
 
+def normalize_rejection_event(candidate):
+    """Normalize a post-arrival rejection without authenticating it."""
+    return _normalize_transfer_candidate(candidate, "receiver_rejection")
+
+
 def _validate_transfer_candidate(candidate, record, body, stage):
     """Check native shape and measurements, without authenticating the source."""
     from .receiver_evidence import IDENTIFIER, DIGEST, MAX_BYTES
@@ -592,12 +604,14 @@ def _validate_transfer_candidate(candidate, record, body, stage):
     versions = {
         "sender_dispatch": "tdp-sender-dispatch-v1",
         "receiver_arrival": "tdp-receiver-arrival-v1",
+        "receiver_rejection": "tdp-receiver-rejection-v1",
     }
     codes = {
         "sender_dispatch": ("TRANSPORT_ACCEPTED", "TRANSPORT_REJECTED",
                             "DISPATCH_OUTCOME_UNKNOWN"),
         "receiver_arrival": ("ARRIVAL_OBSERVED", "ARRIVAL_REJECTED",
                              "ARRIVAL_SIZE_UNSUPPORTED", "ARRIVAL_OUTCOME_UNKNOWN"),
+        "receiver_rejection": ("ARTIFACT_REJECTED",),
     }
     fields = transfer_event_candidate_fields(stage)
     if set(body) != fields or body["version"] != versions[stage]:
