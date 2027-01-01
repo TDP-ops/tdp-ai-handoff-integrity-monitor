@@ -165,12 +165,16 @@ def check_lifecycle(sent, received, contract, policy_grants=None):
                     else "UNDECLARED_TRANSFORMATION")
             issues.append(finding(code, "ALERT", aid,
                                   "Lifecycle event step differs from manifest owner"))
-        if typ not in allowed:
-            issues.append(finding("UNDECLARED_REJECTION" if typ in ("rejected","retired") else "UNDECLARED_TRANSFORMATION",
-                                  "ALERT", aid, "Event not in active contract"))
-        if typ not in ("rejected", "retired", "replaced", "modified"):
+        # A rejection report is an observation, not permission to change
+        # downstream obligations. Its execution is verified by custody.
+        if typ == "rejected":
             continue
-        if typ in ("rejected", "retired") and not event.get("reason"):
+        if typ not in allowed:
+            issues.append(finding("UNDECLARED_REJECTION" if typ == "retired" else "UNDECLARED_TRANSFORMATION",
+                                  "ALERT", aid, "Event not in active contract"))
+        if typ not in ("retired", "replaced", "modified"):
+            continue
+        if typ == "retired" and not event.get("reason"):
             issues.append(finding("UNDECLARED_REJECTION", "ALERT", aid, "Missing reason"))
         issues.extend(check_lifecycle_authorization(event, policy_grants))
         if typ == "replaced":
