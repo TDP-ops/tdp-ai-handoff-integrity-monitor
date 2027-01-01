@@ -69,6 +69,92 @@ class NativeTransferContextTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 receiver.receive((data, json.dumps(packet)))
 
+    def test_native_instruction_capture_is_independent_and_lossless(self):
+        workflow = dict(steps=["A", "B", "C", "D"],
+                        contracts=[contract("A", "B"), contract("B", "C"),
+                                   contract("A", "D")], critical_rule_ids=[])
+        run_a = TransferRun(**workflow)
+        run_b = TransferRun(**workflow, run_id=run_a.run_id,
+                            plan_version=run_a.plan_version)
+        run_c = TransferRun(**workflow, run_id=run_a.run_id,
+                            plan_version=run_a.plan_version)
+        run_d = TransferRun(**workflow, run_id=run_a.run_id,
+                            plan_version=run_a.plan_version)
+        wire = {}
+        original = {"messages": ["  instruction\n", "é"], "raw": b"\x00\xff"}
+        expected = {"messages": ["  instruction\n", "é"], "raw": b"\x00\xff"}
+        modified = b"  changed\r\n\x00"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "artifact"
+            path.write_bytes(b"artifact")
+
+            def dispatch(data, context, request):
+                destination = request["to_step"]
+                message = {"data": data, "transfer": context["transfer"]}
+                if destination == "B":
+                    message["instructions"] = modified
+                elif "instructions" in request:
+                    message["instructions"] = request["instructions"]
+                wire[destination] = message
+                return True
+
+            def sender(run):
+                return ObservedSender(
+                    send=dispatch, sender_id="S", key_id="KS",
+                    private_key=Ed25519PrivateKey.generate(),
+                    resolve=lambda request: dict(run=run, **request))
+
+            def receiver(run):
+                def resolve(message):
+                    native = {"run": run, "transfer": message["transfer"]}
+                    if "instructions" in message:
+                        native["instructions"] = message["instructions"]
+                    return native
+                return ObservedReceiver(
+                    receive=lambda context, message: message["data"],
+                    receiver_id="R", key_id="KR",
+                    private_key=Ed25519PrivateKey.generate(), resolve=resolve)
+
+            request = {"from_step": "A", "to_step": "B",
+                       "artifact": {"kind": "other"}, "file_path": path,
+                       "instructions": original}
+            first = sender(run_a).send(request)["dispatch"]["body"]
+            _, arrival = receiver(run_b).receive(wire["B"])
+            original["messages"].append("later mutation")
+            source = run_a.instruction_observations[0]
+            destination = run_b.instruction_observations[0]
+            self.assertEqual(source["content"], expected)
+            self.assertEqual(destination["content"], modified)
+            self.assertEqual(source["direction"], "sent")
+            self.assertEqual(destination["direction"], "received")
+            self.assertEqual(source["evidence_id"], first["dispatch_id"])
+            self.assertEqual(destination["evidence_id"], arrival["body"]["arrival_id"])
+            for key in ("run_id", "handoff_id", "artifact_id", "sent_event_id"):
+                self.assertEqual(source[key], destination[key])
+            source["content"]["messages"].clear()
+            self.assertEqual(run_a.instruction_observations[0]["content"], expected)
+
+            second = sender(run_b).send(dict(request, from_step="B", to_step="C",
+                                             prior_transfer=wire["B"]["transfer"],
+                                             instructions=b""))["dispatch"]["body"]
+            receiver(run_c).receive(wire["C"])
+            self.assertEqual(run_b.instruction_observations[1]["content"], b"")
+            self.assertEqual(run_c.instruction_observations[0]["content"], b"")
+            self.assertEqual(run_c.instruction_observations[0]["status"], "OBSERVED")
+            self.assertNotEqual(source["handoff_id"], second["handoff_id"])
+            self.assertEqual(source["artifact_id"], second["artifact_id"])
+
+            missing = dict(request, to_step="D")
+            missing.pop("instructions")
+            sender(run_a).send(missing)
+            receiver(run_d).receive(wire["D"])
+            self.assertEqual(run_a.instruction_observations[1]["status"], "NOT_OBSERVED")
+            self.assertEqual(run_d.instruction_observations[0]["status"], "NOT_OBSERVED")
+            sender(run_a).send(dict(missing, instructions=None))
+            receiver(run_d).receive(wire["D"])
+            self.assertEqual(run_a.instruction_observations[2]["status"], "ABSENT")
+            self.assertEqual(run_d.instruction_observations[1]["status"], "ABSENT")
+
     def test_does_not_invent_contract(self):
         run = TransferRun(steps=["A", "B"], contracts=[], critical_rule_ids=[])
         sender = ObservedSender(

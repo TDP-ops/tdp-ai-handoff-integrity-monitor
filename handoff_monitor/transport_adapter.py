@@ -22,8 +22,24 @@ from .receiver_evidence import _observe
 from .validation import _validators
 
 
+_UNOBSERVED_INSTRUCTIONS = object()
+
+
 def _new_id(prefix):
     return prefix + "-" + uuid4().hex
+
+
+def _snapshot_instructions(value):
+    """Preserve the native instruction value without interpreting its meaning.
+
+    Bytes/text retain their exact content. Structured native values retain
+    their types, nesting, keys and order; no JSON reserialization is used.
+    """
+    if value is _UNOBSERVED_INSTRUCTIONS:
+        return {"status": "NOT_OBSERVED"}
+    if value is None:
+        return {"status": "ABSENT"}
+    return {"status": "OBSERVED", "content": deepcopy(value)}
 
 
 def _context(plan, sent, artifact_id, *, transfer=None):
@@ -63,6 +79,7 @@ class TransferRun:
         if not _validators()["run_plan"].is_valid(plan):
             raise ValueError("Invalid native workflow metadata")
         self._plan = deepcopy(plan)
+        self._instruction_observations = []
 
     @property
     def run_id(self):
@@ -71,6 +88,24 @@ class TransferRun:
     @property
     def plan_version(self):
         return self._plan["plan_version"]
+
+    @property
+    def instruction_observations(self):
+        """Local, detached snapshots; not yet authenticated instruction evidence."""
+        return tuple(deepcopy(self._instruction_observations))
+
+    def _record_instructions(self, body, direction, snapshot):
+        # Associate with the exact native transfer observed by the existing
+        # capture, not merely the participant or artifact name.
+        record = {key: body[key] for key in (
+            "run_id", "handoff_id", "contract_id", "contract_version",
+            "from_step", "to_step", "sent_event_id", "artifact_id",
+            "artifact_version_id", "attempt_number", "retry_of_handoff_id")}
+        record.update(direction=direction, transfer_outcome=body["code"],
+                      evidence_id=body["dispatch_id" if direction == "sent"
+                                       else "arrival_id"])
+        record.update(snapshot)
+        self._instruction_observations.append(record)
 
     def _prepare(self, *, from_step, to_step, artifact, file_path,
                  contract_id=None, contract_version=None, rule_ids=(),
@@ -158,7 +193,8 @@ class ObservedSender:
     """Bind the native metadata resolver once, preserving the existing capture.
 
     In native mode resolve(*args, **kwargs) extracts the current run and
-    transfer fields from the connected system (TransferRun._prepare inputs).
+    transfer fields from the connected system (TransferRun._prepare inputs),
+    optionally including instructions observed in the native outgoing request.
     The transport receives the exact measured bytes, context, and original
     native arguments. The legacy interface remains during caller migration.
     """
@@ -174,6 +210,7 @@ class ObservedSender:
                               private_key=private_key)
 
     def send(self, *args, **kwargs):
+        run = None
         if self._resolve is None:
             if args or set(kwargs) != {"plan", "sent", "artifact_id", "file_path"}:
                 raise TypeError("Expected legacy sender transfer arguments")
@@ -183,6 +220,8 @@ class ObservedSender:
         else:
             native = dict(self._resolve(*args, **kwargs))
             run = native.pop("run")
+            instructions = _snapshot_instructions(
+                native.pop("instructions", _UNOBSERVED_INSTRUCTIONS))
             if not isinstance(run, TransferRun):
                 raise TypeError("Native sender requires a TransferRun")
             plan, sent, artifact_id, file_path, context = run._prepare(**native)
@@ -194,9 +233,12 @@ class ObservedSender:
                 return self._send(data, context)
             return self._send(data, context, *args, **kwargs)
 
-        return observe_dispatch(plan=plan, sent=sent, artifact_id=artifact_id,
-                                file_path=file_path, dispatch=dispatch,
-                                **self._identity)
+        result = observe_dispatch(plan=plan, sent=sent, artifact_id=artifact_id,
+                                  file_path=file_path, dispatch=dispatch,
+                                  **self._identity)
+        if run is not None:
+            run._record_instructions(result["dispatch"]["body"], "sent", instructions)
+        return result
 
 
 class ObservedReceiver:
@@ -204,6 +246,8 @@ class ObservedReceiver:
 
     In native mode resolve(*args, **kwargs) extracts the locally known run
     and the transfer metadata carried by the transport, not a manual plan.
+    Instructions are extracted independently from the actual native incoming
+    message; they are never copied from the sender transfer metadata.
     """
 
     def __init__(self, *, receive, receiver_id, key_id, private_key, resolve=None):
@@ -217,6 +261,7 @@ class ObservedReceiver:
                               private_key=private_key)
 
     def receive(self, *args, **kwargs):
+        run = None
         if self._resolve is None:
             if args or set(kwargs) != {"plan", "sent", "artifact_id"}:
                 raise TypeError("Expected legacy receiver transfer arguments")
@@ -225,6 +270,8 @@ class ObservedReceiver:
             context = _context(plan, sent, artifact_id)
         else:
             native = dict(self._resolve(*args, **kwargs))
+            instructions = _snapshot_instructions(
+                native.pop("instructions", _UNOBSERVED_INSTRUCTIONS))
             if set(native) != {"run", "transfer"}:
                 raise ValueError("Expected native run and transfer metadata")
             run, transfer = native["run"], native["transfer"]
@@ -247,6 +294,8 @@ class ObservedReceiver:
 
         report = observe_arrival(plan=plan, sent=sent, artifact_id=artifact_id,
                                  receive=receive, **self._identity)
+        if run is not None:
+            run._record_instructions(report["body"], "received", instructions)
         return data, report
 
 
