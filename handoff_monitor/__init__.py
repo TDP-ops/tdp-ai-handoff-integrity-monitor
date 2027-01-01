@@ -237,7 +237,8 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
                 "sender_dispatch": dict(context, sender_id=sender_ids_by_handoff[hid],
                                         content_sha256=artifact.get("content_sha256"),
                                         size_bytes=artifact.get("size_bytes")),
-                "receiver_arrival": dict(context, receiver_id=receiver_ids_by_handoff[hid])}
+                "receiver_arrival": dict(context, receiver_id=receiver_ids_by_handoff[hid]),
+                "receiver_rejection": dict(context, receiver_id=receiver_ids_by_handoff[hid])}
 
     def expected_context(context, stage):
         key = tuple(context[field] for field in TRANSFER_EVENT_CONTEXT_FIELDS)
