@@ -14,13 +14,19 @@ import os
 import stat
 from pathlib import Path
 from types import MappingProxyType
+from uuid import uuid4
 
 from .sender_adapter import observe_dispatch
 from .receiver_adapter import observe_arrival
+from .receiver_evidence import _observe
 from .validation import _validators
 
 
-def _context(plan, sent, artifact_id):
+def _new_id(prefix):
+    return prefix + "-" + uuid4().hex
+
+
+def _context(plan, sent, artifact_id, *, transfer=None):
     validators = _validators()
     if not validators["run_plan"].is_valid(plan) or not validators["event"].is_valid(sent):
         raise ValueError("Invalid transfer context")
@@ -34,26 +40,159 @@ def _context(plan, sent, artifact_id):
                    artifact_version_id=artifacts[0]["artifact_version_id"],
                    attempt_number=sent.get("attempt_number", 1),
                    retry_of_handoff_id=sent.get("retry_of_handoff_id"))
+    if transfer is not None:
+        # Immutable internal transport metadata, not a user-supplied plan file.
+        context["transfer"] = transfer
     return MappingProxyType(context)
 
 
-class ObservedSender:
-    """Wrap a real send operation accepting (bytes, immutable context)."""
+class TransferRun:
+    """Run-scoped context constructed from the connected workflow's metadata.
 
-    def __init__(self, *, send, sender_id, key_id, private_key):
+    The integration binds native workflow metadata at run start. Contract
+    declarations must come from that workflow; we never infer permissions
+    from a file or from an observed action. No plan file is read.
+    """
+
+    def __init__(self, *, steps, contracts, critical_rule_ids, run_id=None,
+                 plan_version=None, **metadata):
+        plan = dict(metadata, steps=list(steps), contracts=deepcopy(list(contracts)),
+                    critical_rule_ids=list(critical_rule_ids),
+                    run_id=_new_id("RUN") if run_id is None else run_id,
+                    plan_version=_new_id("PLAN") if plan_version is None else plan_version)
+        if not _validators()["run_plan"].is_valid(plan):
+            raise ValueError("Invalid native workflow metadata")
+        self._plan = deepcopy(plan)
+
+    @property
+    def run_id(self):
+        return self._plan["run_id"]
+
+    @property
+    def plan_version(self):
+        return self._plan["plan_version"]
+
+    def _prepare(self, *, from_step, to_step, artifact, file_path,
+                 contract_id=None, contract_version=None, rule_ids=(),
+                 handoff_id=None, event_id=None, attempt_number=1,
+                 retry_of_handoff_id=None, prior_transfer=None):
+        plan = deepcopy(self._plan)
+        matches = [c for c in plan["contracts"]
+                   if (c["from_step"], c["to_step"]) == (from_step, to_step)
+                   and (contract_id is None or c["contract_id"] == contract_id)
+                   and (contract_version is None or c["version"] == contract_version)]
+        if len(matches) != 1:
+            raise ValueError("No unique native transfer contract")
+        contract = matches[0]
+        artifact = deepcopy(dict(artifact))
+        if prior_transfer is not None:
+            previous, previous_id = self._open(prior_transfer)
+            if previous["to_step"] != from_step:
+                raise ValueError("Previous transfer does not end at this sender")
+            previous_artifact = next(a for a in previous["artifacts"]
+                                     if a["artifact_id"] == previous_id)
+            # A native link explicitly identifies the previously received
+            # artifact. Preserve its identity unless a new ID is declared.
+            artifact.setdefault("artifact_id", previous_id)
+        else:
+            previous_artifact = None
+        artifact.setdefault("artifact_id", _new_id("ART"))
+        artifact.setdefault("required", artifact["artifact_id"] in
+                            contract["required_artifact_ids"])
+        path = Path(file_path)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Sender evidence path is not a regular file")
+        sha, size = _observe(path)
+        if (previous_artifact is not None
+                and artifact["artifact_id"] == previous_artifact["artifact_id"]):
+            if (sha, size) == (previous_artifact.get("content_sha256"),
+                               previous_artifact.get("size_bytes")):
+                artifact.setdefault("artifact_version_id",
+                                    previous_artifact["artifact_version_id"])
+            else:
+                artifact.setdefault("parent_version_ids",
+                                    [previous_artifact["artifact_version_id"]])
+        artifact.setdefault("artifact_version_id", _new_id("VER"))
+        # Preserve any native declarations so the existing capture can detect
+        # discrepancies instead of silently replacing them.
+        artifact.setdefault("content_sha256", sha)
+        artifact.setdefault("size_bytes", size)
+        artifact["observation"] = {"source": "sender", "access": "verified",
+                                   "hash_computed_from_bytes": True}
+        sent = dict(run_id=plan["run_id"],
+                    handoff_id=_new_id("HO") if handoff_id is None else handoff_id,
+                    event_id=_new_id("EVT") if event_id is None else event_id,
+                    from_step=from_step, to_step=to_step,
+                    contract_id=contract["contract_id"],
+                    contract_version=contract["version"], manifest_role="sent",
+                    artifacts=[artifact], rule_ids=list(rule_ids),
+                    attempt_number=attempt_number)
+        if retry_of_handoff_id is not None:
+            sent["retry_of_handoff_id"] = retry_of_handoff_id
+        aid = artifact["artifact_id"]
+        transfer = json.dumps({"run_id": plan["run_id"],
+                               "plan_version": plan["plan_version"],
+                               "sent": sent, "artifact_id": aid},
+                              sort_keys=True, separators=(",", ":"), allow_nan=False)
+        context = _context(plan, sent, aid, transfer=transfer)
+        return plan, sent, aid, file_path, context
+
+    def _open(self, transfer):
+        # Transport metadata is correlated here, not authenticated here.
+        # Existing receiver signatures remain independent; envelope
+        # authentication is performed by the evidence layer.
+        packet = json.loads(transfer)
+        if (not isinstance(packet, dict)
+                or set(packet) != {"run_id", "plan_version", "sent", "artifact_id"}
+                or packet["run_id"] != self.run_id
+                or packet["plan_version"] != self.plan_version):
+            raise ValueError("Transfer does not belong to the native run")
+        sent, aid = packet["sent"], packet["artifact_id"]
+        _context(self._plan, sent, aid)
+        if sent["run_id"] != self.run_id or sent["manifest_role"] != "sent":
+            raise ValueError("Transfer identity mismatch")
+        return sent, aid
+
+
+class ObservedSender:
+    """Bind the native metadata resolver once, preserving the existing capture.
+
+    In native mode resolve(*args, **kwargs) extracts the current run and
+    transfer fields from the connected system (TransferRun._prepare inputs).
+    The transport receives the exact measured bytes, context, and original
+    native arguments. The legacy interface remains during caller migration.
+    """
+
+    def __init__(self, *, send, sender_id, key_id, private_key, resolve=None):
         if not callable(send):
             raise TypeError("Send operation must be callable")
+        if resolve is not None and not callable(resolve):
+            raise TypeError("Native sender resolver must be callable")
         self._send = send
+        self._resolve = resolve
         self._identity = dict(sender_id=sender_id, key_id=key_id,
                               private_key=private_key)
 
-    def send(self, *, plan, sent, artifact_id, file_path):
-        context = _context(plan, sent, artifact_id)
+    def send(self, *args, **kwargs):
+        if self._resolve is None:
+            if args or set(kwargs) != {"plan", "sent", "artifact_id", "file_path"}:
+                raise TypeError("Expected legacy sender transfer arguments")
+            plan, sent, artifact_id, file_path = (
+                kwargs[k] for k in ("plan", "sent", "artifact_id", "file_path"))
+            context = _context(plan, sent, artifact_id)
+        else:
+            native = dict(self._resolve(*args, **kwargs))
+            run = native.pop("run")
+            if not isinstance(run, TransferRun):
+                raise TypeError("Native sender requires a TransferRun")
+            plan, sent, artifact_id, file_path, context = run._prepare(**native)
 
         def dispatch(data, destination):
             if destination != context["to_step"]:
                 raise ValueError("Destination mismatch")
-            return self._send(data, context)
+            if self._resolve is None:
+                return self._send(data, context)
+            return self._send(data, context, *args, **kwargs)
 
         return observe_dispatch(plan=plan, sent=sent, artifact_id=artifact_id,
                                 file_path=file_path, dispatch=dispatch,
@@ -61,24 +200,49 @@ class ObservedSender:
 
 
 class ObservedReceiver:
-    """Wrap a real receive operation accepting immutable transfer context."""
+    """Resolve received native transport metadata into the existing capture.
 
-    def __init__(self, *, receive, receiver_id, key_id, private_key):
+    In native mode resolve(*args, **kwargs) extracts the locally known run
+    and the transfer metadata carried by the transport, not a manual plan.
+    """
+
+    def __init__(self, *, receive, receiver_id, key_id, private_key, resolve=None):
         if not callable(receive):
             raise TypeError("Receive operation must be callable")
+        if resolve is not None and not callable(resolve):
+            raise TypeError("Native receiver resolver must be callable")
         self._receive = receive
+        self._resolve = resolve
         self._identity = dict(receiver_id=receiver_id, key_id=key_id,
                               private_key=private_key)
 
-    def receive(self, *, plan, sent, artifact_id):
-        context = _context(plan, sent, artifact_id)
+    def receive(self, *args, **kwargs):
+        if self._resolve is None:
+            if args or set(kwargs) != {"plan", "sent", "artifact_id"}:
+                raise TypeError("Expected legacy receiver transfer arguments")
+            plan, sent, artifact_id = (
+                kwargs[k] for k in ("plan", "sent", "artifact_id"))
+            context = _context(plan, sent, artifact_id)
+        else:
+            native = dict(self._resolve(*args, **kwargs))
+            if set(native) != {"run", "transfer"}:
+                raise ValueError("Expected native run and transfer metadata")
+            run, transfer = native["run"], native["transfer"]
+            if not isinstance(run, TransferRun):
+                raise TypeError("Native receiver requires a TransferRun")
+            plan = deepcopy(run._plan)
+            sent, artifact_id = run._open(transfer)
+            context = _context(plan, sent, artifact_id, transfer=transfer)
         data = None
 
         def receive(handoff_id, aid):
             nonlocal data
             if (handoff_id, aid) != (context["handoff_id"], context["artifact_id"]):
                 raise ValueError("Transfer context mismatch")
-            data = self._receive(context)
+            if self._resolve is None:
+                data = self._receive(context)
+            else:
+                data = self._receive(context, *args, **kwargs)
             return data
 
         report = observe_arrival(plan=plan, sent=sent, artifact_id=artifact_id,
