@@ -54,7 +54,8 @@ class CollectedTransferVerdictTests(unittest.TestCase):
                 expected_sender_id="A", expected_receiver_id="B")
             compare.assert_called_once_with(
                 {}, {}, registry=None, evidence_by_artifact=None,
-                expected_sender_id="A", expected_receiver_id="B", collected=True)
+                expected_sender_id="A", expected_receiver_id="B", collected=True,
+                instruction_registry=None)
             self.assertEqual(result["verdict"], "UNKNOWN")
 
     def test_legacy_default_and_local_alert(self):

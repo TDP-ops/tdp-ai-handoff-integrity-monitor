@@ -42,7 +42,7 @@ class CollectedJourneyContinuityTests(unittest.TestCase):
                    "handoff_monitor.core.merge_transfer_result",
                    return_value=dict(edge, verdict=edge_verdict)):
             return compare_journey_complete_validated(
-                {}, hops, collected_transfer=True,
+                {"run_id": "R"}, hops, collected_transfer=True,
                 sender_ids_by_handoff={"H1": "A", "H2": "B"},
                 receiver_ids_by_handoff={"H1": "B", "H2": "C"})
 

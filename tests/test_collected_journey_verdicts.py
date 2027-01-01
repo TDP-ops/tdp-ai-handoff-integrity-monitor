@@ -26,7 +26,7 @@ class CollectedJourneyVerdictTests(unittest.TestCase):
                    "handoff_monitor.custody.compare_transfer_evidence",
                    side_effect=transfer) as compare:
             result = compare_journey_complete_validated(
-                {"journey_mode": "dag"}, hops, collected_transfer=collected,
+                {"run_id": "R", "journey_mode": "dag"}, hops, collected_transfer=collected,
                 transfer_evidence_by_handoff=explicit,
                 sender_ids_by_handoff=senders, receiver_ids_by_handoff=receivers)
             return result, compare.call_args_list
