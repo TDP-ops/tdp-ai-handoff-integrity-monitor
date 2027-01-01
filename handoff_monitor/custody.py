@@ -449,6 +449,12 @@ def correlate_collected_transfer_checks(checks):
         return result("ALERT", "ARRIVAL_REJECTED")
     if dispatch["status"] == "ALERT" or arrival["status"] == "ALERT":
         return result("ALERT", "TRANSFER_EVIDENCE_INVALID")
+    rejection = checks.get("rejection", {})
+    if rejection.get("status") == "ALERT":
+        return result("ALERT", "REJECTION_EVIDENCE_INVALID")
+    if (observed and rejection.get("status") == "VERIFIED"
+            and rejection.get("authentication_status") == "VERIFIED_SIGNATURE"):
+        return result("ALERT", "ARTIFACT_REJECTED")
     if dispatch["status"] == "UNKNOWN" and arrival["status"] == "UNKNOWN":
         return result("UNKNOWN", "TRANSFER_EVIDENCE_INCOMPLETE")
     if dispatch["status"] != "VERIFIED":
