@@ -89,7 +89,8 @@ def prepare_reception_journey_case(name):
     return two_hop_baseline()
 
 
-def prepare_authenticated_replay(plan, handoffs, transfers, folder, *, after_handoff=None):
+def prepare_authenticated_replay(plan, handoffs, transfers, folder, *, after_handoff=None,
+                                 rejection_callbacks=None):
     """Prepare real signed logs for a synthetic local transport replay.
 
     Each transfer maps (handoff_id, artifact_id) to (sender path, receiver
@@ -151,9 +152,20 @@ def prepare_authenticated_replay(plan, handoffs, transfers, folder, *, after_han
                     private_key=receiver_key)
                 dispatch = sender.send(plan=plan, sent=sent, artifact_id=aid,
                                        file_path=source)
-                _, arrival = receiver.receive(plan=plan, sent=sent, artifact_id=aid)
+                reject = (rejection_callbacks or {}).get((hid, aid))
+                rejection = None
+                if reject is None:
+                    _, arrival = receiver.receive(plan=plan, sent=sent, artifact_id=aid)
+                else:
+                    from handoff_monitor.receiver_adapter import observe_rejection
+                    arrival, rejection = observe_rejection(
+                        plan=plan, sent=sent, artifact_id=aid, receiver_id=receiver_id,
+                        key_id=receiver_key_id, private_key=receiver_key,
+                        receive=lambda *_: receive(tuple(buffer)), reject=reject)
                 dispatch_log.write(json.dumps(dispatch["dispatch"]) + "\n")
                 arrival_log.write(json.dumps(arrival) + "\n")
+                if rejection is not None:
+                    arrival_log.write(json.dumps(rejection) + "\n")
         if after_handoff is not None:
             after_handoff(hop, dict(sources), registry,
                           dict(sender_ids), dict(receiver_ids))
