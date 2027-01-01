@@ -5,6 +5,8 @@ from copy import deepcopy
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -15,6 +17,8 @@ from handoff_monitor.receiver_evidence import instruction_commitment
 from handoff_monitor.instruction_registry import InstructionRegistry
 from handoff_monitor.custody import compare_transfer_evidence
 from handoff_monitor.core import merge_transfer_result
+from handoff_monitor import verify_collected_transfers, compare_handoff_validated
+from handoff_monitor.receiver_cli import _native_sign_inputs
 from cryptography.hazmat.primitives import serialization
 
 
@@ -245,6 +249,87 @@ class NativeTransferContextTests(unittest.TestCase):
             self.assertEqual(compare(run_a.instruction_observations[2],
                                      run_d.instruction_observations[1])["reason"],
                              "instructions_absent_on_both_sides")
+
+    def test_native_run_feeds_existing_verifier_without_manifest_files(self):
+        run_a = TransferRun(steps=["A", "B"], participant_ids={"A": "S", "B": "R"})
+        run_b = TransferRun(steps=["A", "B"], run_id=run_a.run_id,
+                            plan_version=run_a.plan_version)
+        sender_key = Ed25519PrivateKey.generate()
+        receiver_key = Ed25519PrivateKey.generate()
+        wire = {}
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            source = directory / "source.txt"
+            destination = directory / "destination.txt"
+            source.write_bytes(b"actual bytes")
+
+            def send(data, context, request):
+                destination.write_bytes(data)
+                wire.update(transfer=context["transfer"], data=data,
+                            instructions=request["instructions"])
+                return True
+
+            sender = ObservedSender(send=send, sender_id="S", key_id="KS",
+                private_key=sender_key, resolve=lambda request: dict(run=run_a, **request))
+            receiver = ObservedReceiver(receive=lambda context, message: message["data"],
+                receiver_id="R", key_id="KR", private_key=receiver_key,
+                resolve=lambda message: dict(run=run_b, transfer=message["transfer"],
+                    instructions=message["instructions"],
+                    received_metadata={"file_path": destination}))
+            outgoing = sender.send(dict(from_step="A", to_step="B", file_path=source,
+                                        artifact={"kind": "text"}, instructions=b"check X"))
+            _, incoming = receiver.receive(wire)
+            inputs = run_a.verification_inputs(related_runs=[run_b])
+            hop = inputs["handoffs"][0]
+            aid = hop["sent"]["artifacts"][0]["artifact_id"]
+            self.assertEqual(hop["received"]["artifacts"][0]["content_sha256"],
+                             hashlib.sha256(b"actual bytes").hexdigest())
+            self.assertEqual(hop["received"]["event_id"], incoming["body"]["arrival_id"])
+            self.assertEqual(hop["sent"]["contract_id"], hop["received"]["contract_id"])
+            self.assertEqual(inputs["plan"]["contracts"][0]["accepted_versions"], {})
+            # Generated technical IDs must not produce a stale-version alert.
+            local = compare_handoff_validated(inputs["plan"], hop["sent"], hop["received"],
+                sender_files={aid: source}, receiver_files={aid: destination})
+            self.assertNotIn("STALE_ARTIFACT_VERSION", [f["code"] for f in local["findings"]])
+            constrained = deepcopy(inputs["plan"])
+            constrained["contracts"][0]["accepted_versions"][aid] = ["approved-version"]
+            rejected = compare_handoff_validated(constrained, hop["sent"], hop["received"],
+                sender_files={aid: source}, receiver_files={aid: destination})
+            self.assertIn("STALE_ARTIFACT_VERSION", [f["code"] for f in rejected["findings"]])
+
+            registry = ReceiverTrustRegistry(directory / "trust.sqlite")
+            sender_public = sender_key.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+            receiver_public = receiver_key.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+            registry.enroll_sender_key(sender_id="S", key_id="KS", public_key=sender_public,
+                independently_expected_sha256=hashlib.sha256(sender_public).hexdigest())
+            registry.enroll_key(receiver_id="R", key_id="KR", public_key=receiver_public)
+            sources = {}
+            for source_id, stage, participant, key_id, record in (
+                    ("SLOG", "sender_dispatch", "S", "KS", outgoing["dispatch"]),
+                    ("RLOG", "receiver_arrival", "R", "KR", incoming)):
+                path = directory / (source_id + ".jsonl")
+                path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+                registry.enroll_transfer_source(source_id=source_id, location=path,
+                    stage=stage, participant_id=participant, key_id=key_id)
+                sources[source_id] = path
+            verified = verify_collected_transfers(
+                run_a, related_runs=[run_b], sources=sources, registry=registry)
+            self.assertEqual(verified["transfer_result"]["artifacts"][aid][
+                "instruction_integrity"]["reason"], "instruction_content_matches")
+            self.assertEqual(verified["transfer_result"]["artifacts"][aid]["status"], "VERIFIED")
+
+            args = SimpleNamespace(native_binding="native_module:resolve",
+                                   artifact_id=None, file=None)
+            binding = SimpleNamespace(resolve=lambda args: dict(run=run_a,
+                related_runs=[run_b], handoff_id=hop["sent"]["handoff_id"]))
+            with patch("handoff_monitor.receiver_cli.importlib.import_module",
+                       return_value=binding):
+                plan, sent, received = _native_sign_inputs(args)
+            self.assertEqual((plan, sent, received), (inputs["plan"], hop["sent"], hop["received"]))
+            self.assertEqual(args.artifact_id, aid)
+            self.assertEqual(Path(args.file), destination)
 
     def test_does_not_invent_contract(self):
         run = TransferRun(steps=["A", "B"], contracts=[], critical_rule_ids=[])

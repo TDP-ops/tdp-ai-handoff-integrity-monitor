@@ -7,6 +7,7 @@ used as the source of either trust input. This CLI does not provide transport.
 """
 import argparse
 import hashlib
+import importlib
 import json
 import os
 import stat
@@ -83,11 +84,53 @@ def _load_private(path):
     return Ed25519PrivateKey.from_private_bytes(secret)
 
 
+def _native_sign_inputs(args):
+    """Resolve a trusted local integration once, without user manifest files."""
+    from .transport_adapter import TransferRun
+
+    module, separator, name = args.native_binding.partition(":")
+    if not separator or not module or not name:
+        raise ValueError("Native binding must be module:callable")
+    resolver = getattr(importlib.import_module(module), name)
+    if not callable(resolver):
+        raise TypeError("Native binding must be callable")
+    native = dict(resolver(args))
+    run = native["run"]
+    if not isinstance(run, TransferRun):
+        raise TypeError("Native binding must return a TransferRun")
+    inputs = run.verification_inputs(related_runs=native.get("related_runs", ()))
+    handoff_id = native.get("handoff_id")
+    matches = [hop for hop in inputs["handoffs"]
+               if handoff_id is None or hop["sent"]["handoff_id"] == handoff_id]
+    if len(matches) != 1:
+        raise ValueError("No unique native handoff for receipt")
+    hop = matches[0]
+    aid = native.get("artifact_id", args.artifact_id)
+    if aid is None and len(hop["received"]["artifacts"]) == 1:
+        aid = hop["received"]["artifacts"][0]["artifact_id"]
+    if aid is None or (args.artifact_id is not None and args.artifact_id != aid):
+        raise ValueError("No unique native artifact for receipt")
+    args.artifact_id = aid
+    args.file = args.file or inputs["file_evidence"].get(
+        hop["sent"]["handoff_id"], {}).get("receiver_files", {}).get(aid)
+    if args.file is None:
+        raise ValueError("Native receiver file unavailable")
+    return inputs["plan"], hop["sent"], hop["received"]
+
+
 def _receiver_sign(args):
     # Check receiver-observed bytes before creating any positive signed receipt.
     # The expected digest comes from the supplied sender record. It is only a
     # local consistency target, not an independently authenticated sender claim.
-    plan, sent, received = _json(args.plan), _json(args.sent), _json(args.received)
+    manual = (args.plan, args.sent, args.received)
+    if getattr(args, "native_binding", None):
+        if any(value is not None for value in manual):
+            raise ValueError("Ambiguous manual and native receipt inputs")
+        plan, sent, received = _native_sign_inputs(args)
+    else:
+        if not all(manual) or args.artifact_id is None or args.file is None:
+            raise ValueError("Receipt input requires a native binding or legacy manifests")
+        plan, sent, received = (_json(path) for path in manual)
     sender_artifacts = [a for a in sent.get("artifacts", [])
                         if isinstance(a, dict) and a.get("artifact_id") == args.artifact_id]
     if len(sender_artifacts) != 1 or not isinstance(
@@ -180,9 +223,11 @@ def build_parser():
     key.add_argument("--public-key", required=True)
 
     sign = sub.add_parser("receiver-sign", help="Sign recipient-observed bytes")
-    for name in ("private-key", "plan", "sent", "received", "artifact-id",
-                 "file", "receiver-id", "key-id", "output"):
+    for name in ("private-key", "receiver-id", "key-id", "output"):
         sign.add_argument("--" + name, required=True)
+    for name in ("plan", "sent", "received", "artifact-id", "file"):
+        sign.add_argument("--" + name)
+    sign.add_argument("--native-binding", help="Trusted local workflow binding (module:callable)")
 
     check = sub.add_parser("receiver-check", help="Check local received artifact and report reason codes")
     check.add_argument("--file", required=True)
@@ -228,7 +273,8 @@ def main(argv=None):
             result = _verifier_enroll(args)
         else:
             result = _verifier_verify(args)
-    except (OSError, ValueError, TypeError, RuntimeError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, TypeError, RuntimeError, LookupError,
+            ImportError, AttributeError, json.JSONDecodeError) as error:
         print(json.dumps({"status": "ERROR", "reason": type(error).__name__}),
               file=sys.stderr)
         return 2

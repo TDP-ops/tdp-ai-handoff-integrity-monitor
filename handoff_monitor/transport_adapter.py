@@ -71,15 +71,39 @@ class TransferRun:
     from a file or from an observed action. No plan file is read.
     """
 
-    def __init__(self, *, steps, contracts, critical_rule_ids, run_id=None,
-                 plan_version=None, **metadata):
-        plan = dict(metadata, steps=list(steps), contracts=deepcopy(list(contracts)),
+    def __init__(self, *, steps, contracts=None, critical_rule_ids=(), run_id=None,
+                 plan_version=None, participant_ids=None, routes=None, **metadata):
+        steps = list(steps)
+        run_id = _new_id("RUN") if run_id is None else run_id
+        if contracts is None:
+            # Route context is a technical reference, not permission to modify X.
+            if routes is None:
+                if metadata.get("journey_mode", "linear") != "linear":
+                    raise ValueError("Native DAG routes must come from workflow metadata")
+                routes = zip(steps, steps[1:])
+            contracts = [dict(contract_id="EDGE-" + hashlib.sha256(json.dumps(
+                                  [run_id, source, destination], ensure_ascii=True,
+                                  separators=(",", ":")).encode("ascii")).hexdigest()[:32],
+                              version="1",
+                              from_step=source, to_step=destination,
+                              required_artifact_ids=[], accepted_versions={},
+                              version_policy="observed_identity", required_rule_ids=[],
+                              allowed_transforms=[], allowed_lifecycle_events=[])
+                         for source, destination in routes]
+        else:
+            contracts = deepcopy(list(contracts))
+            for contract in contracts:
+                if "accepted_versions" not in contract:
+                    contract["accepted_versions"] = {}
+                    contract.setdefault("version_policy", "observed_identity")
+        plan = dict(metadata, steps=steps, contracts=contracts,
                     critical_rule_ids=list(critical_rule_ids),
-                    run_id=_new_id("RUN") if run_id is None else run_id,
+                    run_id=run_id,
                     plan_version=_new_id("PLAN") if plan_version is None else plan_version)
         if not _validators()["run_plan"].is_valid(plan):
             raise ValueError("Invalid native workflow metadata")
         self._plan = deepcopy(plan)
+        self._participant_ids = deepcopy(participant_ids)
         self._instruction_observations = []
 
     @property
@@ -95,7 +119,7 @@ class TransferRun:
         """Local snapshots with signed commitments; verifier trust is separate."""
         return tuple(deepcopy(self._instruction_observations))
 
-    def _record_instructions(self, report, direction, snapshot):
+    def _record_instructions(self, report, direction, snapshot, *, manifest, file_path=None):
         body = report["body"]
         # Associate with the exact native transfer observed by the existing
         # capture, not merely the participant or artifact name.
@@ -109,12 +133,113 @@ class TransferRun:
         record.update(snapshot)
         record["commitment"] = deepcopy(body["instructions"])
         record["evidence"] = deepcopy(report)
+        record["manifest"] = deepcopy(manifest)
+        if file_path is not None:
+            record["file_path"] = os.fspath(file_path)
         self._instruction_observations.append(record)
+
+    def _received_manifest(self, sent, body, *, artifact=None, rule_ids=(),
+                           lifecycle_events=None, event_id=None):
+        """Build a receiver manifest from actual local signed observation."""
+        expected = next(a for a in sent["artifacts"]
+                        if a["artifact_id"] == body["artifact_id"])
+        local = {key: deepcopy(expected[key]) for key in (
+            "artifact_id", "artifact_version_id", "kind", "required", "checks",
+            "parent_version_ids", "derived_from_artifact_ids", "replaces_artifact_id")
+            if key in expected}
+        if artifact is not None:
+            supplied = deepcopy(dict(artifact))
+            for key in ("artifact_id", "artifact_version_id", "required"):
+                if key in supplied and supplied[key] != local[key]:
+                    raise ValueError("Native receiver artifact identity mismatch")
+            local.update(supplied)
+        for key in ("content_sha256", "size_bytes"):
+            local.pop(key, None)
+        observed = body["code"] == "ARRIVAL_OBSERVED"
+        local["observation"] = {"source": "receiver",
+                                "access": "verified" if observed else "unavailable",
+                                "hash_computed_from_bytes": observed}
+        if observed:
+            local.update(content_sha256=body["content_sha256"], size_bytes=body["size_bytes"])
+        received = {k: sent[k] for k in (
+            "run_id", "handoff_id", "contract_id", "contract_version", "from_step", "to_step")}
+        # Local manifest ID is generated from actual arrival evidence.
+        received.update(event_id=body["arrival_id"] if event_id is None else event_id,
+                        manifest_role="received", artifacts=[local], rule_ids=list(rule_ids),
+                        attempt_number=body["attempt_number"])
+        if body["retry_of_handoff_id"] is not None:
+            received["retry_of_handoff_id"] = body["retry_of_handoff_id"]
+        if lifecycle_events is not None:
+            received["lifecycle_events"] = deepcopy(list(lifecycle_events))
+        if not _validators()["event"].is_valid(received):
+            raise ValueError("Invalid native receiver manifest")
+        return received
+
+    def verification_inputs(self, *, related_runs=(), participant_ids=None):
+        """Assemble verifier inputs directly from connected native observations.
+
+        Expected participant identities come from verifier-side workflow bindings,
+        not the signed reports. The sender manifest comes from sender observation,
+        never from a receiver's copy of the transfer packet.
+        """
+        participants = self._participant_ids if participant_ids is None else participant_ids
+        if not isinstance(participants, dict):
+            raise ValueError("Native participant identity binding is required")
+        grouped = {}
+        for run in (self, *related_runs):
+            if not isinstance(run, TransferRun) or run._plan != self._plan:
+                raise ValueError("Native run metadata mismatch")
+            for record in run._instruction_observations:
+                manifest = record["manifest"]
+                hid, side = manifest["handoff_id"], record["direction"]
+                entry = grouped.setdefault(hid, {})
+                key = (side, record["artifact_id"])
+                if key in entry:
+                    if entry[key] != record:
+                        raise ValueError("Conflicting native transfer observations")
+                    continue
+                entry[key] = record
+
+        if not grouped:
+            raise LookupError("No native transfer observations available")
+        handoffs, sender_ids, receiver_ids, files = [], {}, {}, {}
+        for hid, records in grouped.items():
+            item = {}
+            evidence = {}
+            for side in ("sent", "received"):
+                matching = [r for (direction, _), r in records.items() if direction == side]
+                if not matching:
+                    raise LookupError("Native " + side + " observation missing for " + hid)
+                manifest = deepcopy(matching[0]["manifest"])
+                for record in matching[1:]:
+                    other = record["manifest"]
+                    if ({k: v for k, v in manifest.items() if k != "artifacts"}
+                            != {k: v for k, v in other.items() if k != "artifacts"}):
+                        raise ValueError("Conflicting native manifest identity for " + hid)
+                    manifest["artifacts"].extend(deepcopy(other["artifacts"]))
+                item[side] = manifest
+                paths = {r["artifact_id"]: r["file_path"] for r in matching
+                         if r.get("file_path") is not None}
+                if paths:
+                    evidence["sender_files" if side == "sent" else "receiver_files"] = paths
+            handoffs.append(item)
+            if (item["sent"]["from_step"] not in participants
+                    or item["sent"]["to_step"] not in participants):
+                raise ValueError("Native participant identity missing")
+            sender_ids[hid] = participants[item["sent"]["from_step"]]
+            receiver_ids[hid] = participants[item["sent"]["to_step"]]
+            files[hid] = evidence
+        if self._plan.get("journey_mode", "linear") == "linear":
+            order = {step: i for i, step in enumerate(self._plan["steps"])}
+            handoffs.sort(key=lambda hop: order[hop["sent"]["from_step"]])
+        return dict(plan=deepcopy(self._plan), handoffs=handoffs,
+                    sender_ids_by_handoff=sender_ids, receiver_ids_by_handoff=receiver_ids,
+                    file_evidence=files)
 
     def _prepare(self, *, from_step, to_step, artifact, file_path,
                  contract_id=None, contract_version=None, rule_ids=(),
                  handoff_id=None, event_id=None, attempt_number=1,
-                 retry_of_handoff_id=None, prior_transfer=None):
+                 retry_of_handoff_id=None, prior_transfer=None, lifecycle_events=None):
         plan = deepcopy(self._plan)
         matches = [c for c in plan["contracts"]
                    if (c["from_step"], c["to_step"]) == (from_step, to_step)
@@ -138,6 +263,10 @@ class TransferRun:
         artifact.setdefault("artifact_id", _new_id("ART"))
         artifact.setdefault("required", artifact["artifact_id"] in
                             contract["required_artifact_ids"])
+        # The native observer always measures transfer integrity. Do not
+        # overwrite explicit structure, quality or exact-byte declarations.
+        if contract.get("version_policy") == "observed_identity":
+            artifact.setdefault("checks", {"exact_bytes": True})
         path = Path(file_path)
         if path.is_symlink() or not path.is_file():
             raise ValueError("Sender evidence path is not a regular file")
@@ -168,6 +297,8 @@ class TransferRun:
                     attempt_number=attempt_number)
         if retry_of_handoff_id is not None:
             sent["retry_of_handoff_id"] = retry_of_handoff_id
+        if lifecycle_events is not None:
+            sent["lifecycle_events"] = deepcopy(list(lifecycle_events))
         aid = artifact["artifact_id"]
         transfer = json.dumps({"run_id": plan["run_id"],
                                "plan_version": plan["plan_version"],
@@ -242,7 +373,8 @@ class ObservedSender:
                                   **({"instructions": instruction_commitment(instructions)}
                                      if run is not None else {}), **self._identity)
         if run is not None:
-            run._record_instructions(result["dispatch"], "sent", instructions)
+            run._record_instructions(result["dispatch"], "sent", instructions,
+                                     manifest=sent, file_path=file_path)
         return result
 
 
@@ -277,6 +409,8 @@ class ObservedReceiver:
             native = dict(self._resolve(*args, **kwargs))
             instructions = _snapshot_instructions(
                 native.pop("instructions", _UNOBSERVED_INSTRUCTIONS))
+            receipt = dict(native.pop("received_metadata", {}))
+            receiver_file = receipt.pop("file_path", None)
             if set(native) != {"run", "transfer"}:
                 raise ValueError("Expected native run and transfer metadata")
             run, transfer = native["run"], native["transfer"]
@@ -302,7 +436,9 @@ class ObservedReceiver:
                                  **({"instructions": instruction_commitment(instructions)}
                                     if run is not None else {}), **self._identity)
         if run is not None:
-            run._record_instructions(report, "received", instructions)
+            manifest = run._received_manifest(sent, report["body"], **receipt)
+            run._record_instructions(report, "received", instructions,
+                                     manifest=manifest, file_path=receiver_file)
         return data, report
 
 

@@ -589,6 +589,10 @@
             "uniqueItems": true
           }
         },
+        "version_policy": {
+          "enum": ["allowlist", "observed_identity"],
+          "description": "Technical native transfer identities may be observed without a predeclared version list. Explicit accepted_versions entries remain binding; this does not authorize transformations or replacements."
+        },
         "required_rule_ids": {
           "type": "array",
           "items": {

@@ -175,7 +175,12 @@ def compare_handoff(plan, sent, received, *, sender_files=None, receiver_files=N
                                   "Required artifact status weakened or inconsistent"))
         if av != bv:
             issues.append(finding("VERSION_ROLLBACK", "ALERT", aid, "Version differs"))
-        if av not in accepted.get(aid, []) or bv not in accepted.get(aid, []):
+        # Native technical identifiers are not version authorizations. The
+        # declared allowlist remains binding whenever it exists, and all
+        # version equality, lineage and lifecycle checks remain unchanged.
+        requires_allowlist = (contract.get("version_policy") != "observed_identity"
+                              or aid in accepted)
+        if requires_allowlist and (av not in accepted.get(aid, []) or bv not in accepted.get(aid, [])):
             issues.append(finding("STALE_ARTIFACT_VERSION", "ALERT", aid, "Version not accepted"))
         if (a.get("parent_version_ids", []) != b.get("parent_version_ids", [])
                 or a.get("derived_from_artifact_ids", []) != b.get("derived_from_artifact_ids", [])

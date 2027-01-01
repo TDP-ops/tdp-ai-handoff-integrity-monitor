@@ -178,8 +178,9 @@ def create_authenticated_transfer_collector(sources, *, registry, expected_conte
         max_bytes=max_bytes)
 
 
-def verify_collected_transfers(plan, handoffs, *, sources, registry,
-                               sender_ids_by_handoff, receiver_ids_by_handoff,
+def verify_collected_transfers(plan, handoffs=None, *, sources, registry,
+                               sender_ids_by_handoff=None, receiver_ids_by_handoff=None,
+                               related_runs=(),
                                file_evidence=None, max_bytes=32 * 1024 * 1024,
                                policy_approvals=None, trusted_issuer_keys=None,
                                issuer_policy_scope=None, revoked_policy_refs=None,
@@ -192,8 +193,31 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
     the verifier's configuration and validated manifests, never the logs.
     """
     from .validation import _validators
-    from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+    from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS, TransferRun
     from .core import finding
+
+    if isinstance(plan, TransferRun):
+        if any(value is not None for value in (handoffs, sender_ids_by_handoff,
+                                               receiver_ids_by_handoff, file_evidence)):
+            return {"verdict": "ALERT", "findings": [
+                finding("AMBIGUOUS_NATIVE_TRANSFER_INPUTS", "ALERT")], "collection_results": {}}
+        try:
+            native = plan.verification_inputs(related_runs=related_runs)
+        except (ValueError, TypeError, KeyError) as exc:
+            return {"verdict": "ALERT", "findings": [
+                finding("INVALID_NATIVE_TRANSFER_CONTEXT", "ALERT",
+                        explanation=str(exc))], "collection_results": {}}
+        except LookupError as exc:
+            return {"verdict": "UNKNOWN", "findings": [
+                finding("NATIVE_TRANSFER_OBSERVATION_MISSING", "UNKNOWN",
+                        explanation=str(exc))], "collection_results": {}}
+        plan, handoffs = native["plan"], native["handoffs"]
+        sender_ids_by_handoff = native["sender_ids_by_handoff"]
+        receiver_ids_by_handoff = native["receiver_ids_by_handoff"]
+        file_evidence = native["file_evidence"]
+    elif related_runs:
+        return {"verdict": "ALERT", "findings": [
+            finding("INVALID_NATIVE_TRANSFER_INPUTS", "ALERT")], "collection_results": {}}
 
     validators = _validators()
     if (not validators["run_plan"].is_valid(plan)
@@ -489,11 +513,11 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
 
 
 from .instruction_registry import InstructionRegistry
-from .transport_adapter import ObservedSender, ObservedReceiver
+from .transport_adapter import ObservedSender, ObservedReceiver, TransferRun
 
 
 __all__ = [
-    "InstructionRegistry", "ObservedSender", "ObservedReceiver", "inspect_transfer_sources",
+    "InstructionRegistry", "ObservedSender", "ObservedReceiver", "TransferRun", "inspect_transfer_sources",
     "create_authenticated_transfer_collector", "verify_collected_transfers",
     "observe_dispatch", "observe_arrival",
     "compare_handoff_validated", "compare_handoff_complete_validated",
