@@ -80,7 +80,7 @@ def replay_authority_cases():
             import hashlib
             from pathlib import Path
             from tempfile import TemporaryDirectory
-            from handoff_monitor import verify_collected_transfers
+            from handoff_monitor import _verify_collected_transfers
             from scripts.compare_lot4_enriched_unknowns import prepare_authenticated_replay
             from test_png_transform_integrity import png
 
@@ -103,7 +103,7 @@ def replay_authority_cases():
                                               lambda buffer: buffer[0])}, folder,
                     rejection_callbacks={(hid, aid): lambda data: {
                         "rejected": data == raw, "reason": reason}})
-                result = verify_collected_transfers(
+                result = _verify_collected_transfers(
                     plan, hops, **config,
                     file_evidence={hid: {"sender_files": files["sent"],
                                          "receiver_files": files["received"]}},
@@ -318,7 +318,7 @@ def prepare_authenticated_version_change(folder, *, case="declared_version_chang
 def replay_authenticated_modification(case, folder):
     """Execute at B after authenticated arrival, then independently verify C."""
     from pathlib import Path
-    from handoff_monitor import (InstructionRegistry, verify_collected_transfers,
+    from handoff_monitor import (InstructionRegistry, _verify_collected_transfers,
                                  execute_authorized_transformation)
     from scripts.compare_lot4_enriched_unknowns import prepare_authenticated_replay
     from test_png_transform_integrity import png
@@ -355,7 +355,7 @@ def replay_authenticated_modification(case, folder):
     def after_handoff(hop, sources, transport_registry, senders, receivers):
         if hop["sent"]["handoff_id"] != first_id:
             return
-        prefix = verify_collected_transfers(
+        prefix = _verify_collected_transfers(
             dict(plan, steps=plan["steps"][:2], contracts=plan["contracts"][:1]),
             hops[:1], sources=sources, registry=transport_registry,
             sender_ids_by_handoff=senders, receiver_ids_by_handoff=receivers,
@@ -375,7 +375,7 @@ def replay_authenticated_modification(case, folder):
         b_path.write_bytes(result["output"])
     config = prepare_authenticated_replay(plan, hops, transfers, folder,
                                           after_handoff=after_handoff)
-    result = verify_collected_transfers(plan, hops, **config,
+    result = _verify_collected_transfers(plan, hops, **config,
         file_evidence=evidence, instruction_registry=registry)
     return dict(case=case, verdict=result["verdict"],
                 findings=result.get("findings", []),

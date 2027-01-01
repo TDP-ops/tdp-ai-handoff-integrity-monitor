@@ -325,120 +325,80 @@ class TransferRun:
 
 
 class ObservedSender:
-    """Bind the native metadata resolver once, preserving the existing capture.
+    """Bind the native sender once; capture the actual transfer and instructions."""
 
-    In native mode resolve(*args, **kwargs) extracts the current run and
-    transfer fields from the connected system (TransferRun._prepare inputs),
-    optionally including instructions observed in the native outgoing request.
-    The transport receives the exact measured bytes, context, and original
-    native arguments. The legacy interface remains during caller migration.
-    """
-
-    def __init__(self, *, send, sender_id, key_id, private_key, resolve=None):
-        if not callable(send):
-            raise TypeError("Send operation must be callable")
-        if resolve is not None and not callable(resolve):
-            raise TypeError("Native sender resolver must be callable")
+    def __init__(self, *, send, sender_id, key_id, private_key, resolve):
+        if not callable(send) or not callable(resolve):
+            raise TypeError("Send operation and native resolver must be callable")
         self._send = send
         self._resolve = resolve
         self._identity = dict(sender_id=sender_id, key_id=key_id,
                               private_key=private_key)
 
     def send(self, *args, **kwargs):
-        run = None
-        if self._resolve is None:
-            if args or set(kwargs) != {"plan", "sent", "artifact_id", "file_path"}:
-                raise TypeError("Expected legacy sender transfer arguments")
-            plan, sent, artifact_id, file_path = (
-                kwargs[k] for k in ("plan", "sent", "artifact_id", "file_path"))
-            context = _context(plan, sent, artifact_id)
-        else:
-            native = dict(self._resolve(*args, **kwargs))
-            run = native.pop("run")
-            instructions = _snapshot_instructions(
-                native.pop("instructions", _UNOBSERVED_INSTRUCTIONS))
-            if not isinstance(run, TransferRun):
-                raise TypeError("Native sender requires a TransferRun")
-            plan, sent, artifact_id, file_path, context = run._prepare(**native)
+        native = dict(self._resolve(*args, **kwargs))
+        run = native.pop("run")
+        instructions = _snapshot_instructions(
+            native.pop("instructions", _UNOBSERVED_INSTRUCTIONS))
+        if not isinstance(run, TransferRun):
+            raise TypeError("Native sender requires a TransferRun")
+        plan, sent, artifact_id, file_path, context = run._prepare(**native)
 
         def dispatch(data, destination):
             if destination != context["to_step"]:
                 raise ValueError("Destination mismatch")
-            if self._resolve is None:
-                return self._send(data, context)
             return self._send(data, context, *args, **kwargs)
 
         result = observe_dispatch(plan=plan, sent=sent, artifact_id=artifact_id,
                                   file_path=file_path, dispatch=dispatch,
-                                  **({"instructions": instruction_commitment(instructions)}
-                                     if run is not None else {}), **self._identity)
-        if run is not None:
-            run._record_instructions(result["dispatch"], "sent", instructions,
-                                     manifest=sent, file_path=file_path)
+                                  instructions=instruction_commitment(instructions),
+                                  **self._identity)
+        run._record_instructions(result["dispatch"], "sent", instructions,
+                                 manifest=sent, file_path=file_path)
         return result
 
 
 class ObservedReceiver:
-    """Resolve received native transport metadata into the existing capture.
+    """Bind the native receiver once; capture independently observed instructions."""
 
-    In native mode resolve(*args, **kwargs) extracts the locally known run
-    and the transfer metadata carried by the transport, not a manual plan.
-    Instructions are extracted independently from the actual native incoming
-    message; they are never copied from the sender transfer metadata.
-    """
-
-    def __init__(self, *, receive, receiver_id, key_id, private_key, resolve=None):
-        if not callable(receive):
-            raise TypeError("Receive operation must be callable")
-        if resolve is not None and not callable(resolve):
-            raise TypeError("Native receiver resolver must be callable")
+    def __init__(self, *, receive, receiver_id, key_id, private_key, resolve):
+        if not callable(receive) or not callable(resolve):
+            raise TypeError("Receive operation and native resolver must be callable")
         self._receive = receive
         self._resolve = resolve
         self._identity = dict(receiver_id=receiver_id, key_id=key_id,
                               private_key=private_key)
 
     def receive(self, *args, **kwargs):
-        run = None
-        if self._resolve is None:
-            if args or set(kwargs) != {"plan", "sent", "artifact_id"}:
-                raise TypeError("Expected legacy receiver transfer arguments")
-            plan, sent, artifact_id = (
-                kwargs[k] for k in ("plan", "sent", "artifact_id"))
-            context = _context(plan, sent, artifact_id)
-        else:
-            native = dict(self._resolve(*args, **kwargs))
-            instructions = _snapshot_instructions(
-                native.pop("instructions", _UNOBSERVED_INSTRUCTIONS))
-            receipt = dict(native.pop("received_metadata", {}))
-            receiver_file = receipt.pop("file_path", None)
-            if set(native) != {"run", "transfer"}:
-                raise ValueError("Expected native run and transfer metadata")
-            run, transfer = native["run"], native["transfer"]
-            if not isinstance(run, TransferRun):
-                raise TypeError("Native receiver requires a TransferRun")
-            plan = deepcopy(run._plan)
-            sent, artifact_id = run._open(transfer)
-            context = _context(plan, sent, artifact_id, transfer=transfer)
+        native = dict(self._resolve(*args, **kwargs))
+        instructions = _snapshot_instructions(
+            native.pop("instructions", _UNOBSERVED_INSTRUCTIONS))
+        receipt = dict(native.pop("received_metadata", {}))
+        receiver_file = receipt.pop("file_path", None)
+        if set(native) != {"run", "transfer"}:
+            raise ValueError("Expected native run and transfer metadata")
+        run, transfer = native["run"], native["transfer"]
+        if not isinstance(run, TransferRun):
+            raise TypeError("Native receiver requires a TransferRun")
+        plan = deepcopy(run._plan)
+        sent, artifact_id = run._open(transfer)
+        context = _context(plan, sent, artifact_id, transfer=transfer)
         data = None
 
         def receive(handoff_id, aid):
             nonlocal data
             if (handoff_id, aid) != (context["handoff_id"], context["artifact_id"]):
                 raise ValueError("Transfer context mismatch")
-            if self._resolve is None:
-                data = self._receive(context)
-            else:
-                data = self._receive(context, *args, **kwargs)
+            data = self._receive(context, *args, **kwargs)
             return data
 
         report = observe_arrival(plan=plan, sent=sent, artifact_id=artifact_id,
                                  receive=receive,
-                                 **({"instructions": instruction_commitment(instructions)}
-                                    if run is not None else {}), **self._identity)
-        if run is not None:
-            manifest = run._received_manifest(sent, report["body"], **receipt)
-            run._record_instructions(report, "received", instructions,
-                                     manifest=manifest, file_path=receiver_file)
+                                 instructions=instruction_commitment(instructions),
+                                 **self._identity)
+        manifest = run._received_manifest(sent, report["body"], **receipt)
+        run._record_instructions(report, "received", instructions,
+                                 manifest=manifest, file_path=receiver_file)
         return data, report
 
 

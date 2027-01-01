@@ -1,7 +1,7 @@
 """Public collected-transfer orchestration regression checks."""
 import unittest
 from unittest.mock import patch, Mock
-from handoff_monitor import verify_collected_transfers
+from handoff_monitor import _verify_collected_transfers
 
 
 class PublicCollectedTransferTests(unittest.TestCase):
@@ -33,7 +33,7 @@ class PublicCollectedTransferTests(unittest.TestCase):
                    return_value=collector) as factory, patch(
                    path, side_effect=[{"verdict": baseline, "findings": []},
                                       dict({"verdict": final, "findings": []}, **(final_evidence or {}))] + ([refreshed] if refreshed is not None else [])) as compare:
-            result = verify_collected_transfers(
+            result = _verify_collected_transfers(
                 plan, hops, sources={}, registry=Mock(),
                 sender_ids_by_handoff=identities, receiver_ids_by_handoff=receivers,
                 file_evidence=evidence, **policy_kwargs)

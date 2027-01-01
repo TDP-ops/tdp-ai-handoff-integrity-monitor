@@ -84,7 +84,7 @@ class AdversarialJourneyTests(unittest.TestCase):
     def test_authenticated_three_hop_collector(self):
         import hashlib
         from tempfile import TemporaryDirectory
-        from handoff_monitor import verify_collected_transfers
+        from handoff_monitor import _verify_collected_transfers
         from scripts.compare_lot4_enriched_unknowns import prepare_authenticated_replay
         from test_lot4_png_dimensions import make_png
 
@@ -129,7 +129,7 @@ class AdversarialJourneyTests(unittest.TestCase):
                     prefix = copy.deepcopy(plan)
                     prefix["steps"] = ["A", "B", "C"]
                     prefix["contracts"] = prefix["contracts"][:2]
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         prefix, hops[:2], sources=sources, registry=registry,
                         sender_ids_by_handoff=senders,
                         receiver_ids_by_handoff=receivers,
@@ -149,7 +149,7 @@ class AdversarialJourneyTests(unittest.TestCase):
                 config = prepare_authenticated_replay(
                     plan, hops, transfers, folder, after_handoff=after_handoff)
                 self.assertEqual(1, len(staged_arrivals))
-                result = verify_collected_transfers(plan, hops, **config,
+                result = _verify_collected_transfers(plan, hops, **config,
                                                     file_evidence=evidence)
                 self.assertEqual("ALERT" if altered else "PASS", result["verdict"], result)
                 if not altered:
@@ -168,7 +168,7 @@ class AdversarialJourneyTests(unittest.TestCase):
     def _exercise_authenticated_intermediate_step(self, output, valid):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-        from handoff_monitor import (InstructionRegistry, verify_collected_transfers,
+        from handoff_monitor import (InstructionRegistry, _verify_collected_transfers,
                                      execute_authorized_transformation)
         from handoff_monitor.policy_evidence import sign_policy_grant
         from scripts.compare_lot4_enriched_unknowns import (
@@ -271,7 +271,7 @@ class AdversarialJourneyTests(unittest.TestCase):
             def after_handoff(hop, sources, transport_registry, senders, receivers):
                 if hop["sent"]["to_step"] != "C":
                     return
-                result = verify_collected_transfers(
+                result = _verify_collected_transfers(
                     dict(plan, steps=plan["steps"][:3], contracts=plan["contracts"][:2]),
                     hops[:2], sources=sources, registry=transport_registry,
                     sender_ids_by_handoff=senders, receiver_ids_by_handoff=receivers,
@@ -294,7 +294,7 @@ class AdversarialJourneyTests(unittest.TestCase):
                     expected_agent_id="C", **kwargs)["decision"])
             config = prepare_authenticated_replay(plan, hops, transfers, folder,
                                                   after_handoff=after_handoff)
-            result = verify_collected_transfers(plan, hops, **config,
+            result = _verify_collected_transfers(plan, hops, **config,
                 file_evidence=evidence, instruction_registry=registry)
             if valid:
                 self.assertEqual("CLOSED", registry.get(gid)["state"], result)

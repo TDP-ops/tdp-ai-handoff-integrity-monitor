@@ -479,7 +479,7 @@ def prepare_continuity_destination(root):
 
 def verify_continuity_scenario(root):
     """Authenticate and compare both synthetic hops using the public engine."""
-    from handoff_monitor import verify_collected_transfers
+    from handoff_monitor import _verify_collected_transfers
     from handoff_monitor.receiver_registry import ReceiverTrustRegistry
 
     directory = root / "continuity"
@@ -510,7 +510,7 @@ def verify_continuity_scenario(root):
         registry.enroll_transfer_source(
             source_id=name, location=sources[name], stage=stage,
             participant_id=participant, key_id=key_id)
-    result = verify_collected_transfers(
+    result = _verify_collected_transfers(
         scenario["plan"], scenario["handoffs"], sources=sources, registry=registry,
         sender_ids_by_handoff={"HD-CONTINUITY-AB": SENDER_ID,
                                "HD-CONTINUITY-BC": RECEIVER_ID},
@@ -614,7 +614,7 @@ def prepare_parallel_evidence(root):
 
 def verify_parallel_scenario(root):
     """Verify all signed edges and fork/join continuity of the synthetic DAG."""
-    from handoff_monitor import verify_collected_transfers
+    from handoff_monitor import _verify_collected_transfers
     from handoff_monitor.receiver_registry import ReceiverTrustRegistry
 
     directory = root / "parallel"
@@ -647,7 +647,7 @@ def verify_parallel_scenario(root):
         evidence[hid] = {"sender_files": {ARTIFACT_ID: inputs[start]},
                          "receiver_files": {ARTIFACT_ID: target}}
         inputs[end] = target
-    result = verify_collected_transfers(
+    result = _verify_collected_transfers(
         scenario["plan"], scenario["handoffs"], sources=sources, registry=registry,
         sender_ids_by_handoff=senders, receiver_ids_by_handoff=receivers,
         file_evidence=evidence)

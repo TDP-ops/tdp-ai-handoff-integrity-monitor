@@ -101,7 +101,7 @@ def prepare_authenticated_replay(plan, handoffs, transfers, folder, *, after_han
     """
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-    from handoff_monitor import ObservedSender, ObservedReceiver
+    from handoff_monitor import observe_dispatch, observe_arrival
     from handoff_monitor.receiver_registry import ReceiverTrustRegistry
 
     root = Path(folder).resolve()
@@ -144,18 +144,17 @@ def prepare_authenticated_replay(plan, handoffs, transfers, folder, *, after_han
                     buffer.append(data)
                     return True
 
-                sender = ObservedSender(send=send, sender_id=sender_id,
-                    key_id=sender_key_id, private_key=sender_key)
-                receiver = ObservedReceiver(
-                    receive=lambda context: receive(tuple(buffer)),
-                    receiver_id=receiver_id, key_id=receiver_key_id,
-                    private_key=receiver_key)
-                dispatch = sender.send(plan=plan, sent=sent, artifact_id=aid,
-                                       file_path=source)
+                dispatch = observe_dispatch(
+                    plan=plan, sent=sent, artifact_id=aid, file_path=source,
+                    sender_id=sender_id, key_id=sender_key_id, private_key=sender_key,
+                    dispatch=send)
                 reject = (rejection_callbacks or {}).get((hid, aid))
                 rejection = None
                 if reject is None:
-                    _, arrival = receiver.receive(plan=plan, sent=sent, artifact_id=aid)
+                    arrival = observe_arrival(
+                        plan=plan, sent=sent, artifact_id=aid, receiver_id=receiver_id,
+                        key_id=receiver_key_id, private_key=receiver_key,
+                        receive=lambda *_: receive(tuple(buffer)))
                 else:
                     from handoff_monitor.receiver_adapter import observe_rejection
                     arrival, rejection = observe_rejection(
@@ -188,7 +187,7 @@ def replay_authenticated_format_case(name, folder):
 
 def _replay_authenticated_single(prepared, folder):
     """Replay a historical base case with independently observed local arrival."""
-    from handoff_monitor import verify_collected_transfers
+    from handoff_monitor import _verify_collected_transfers
 
     plan, sent, received, sender_files, receiver_files = (
         prepared)
@@ -202,7 +201,7 @@ def _replay_authenticated_single(prepared, folder):
     transfers = {(hid, aid): (path, lambda buffer: buffer[0] if buffer else None)
                  for aid, path in sender_files.items()}
     config = prepare_authenticated_replay(plan, handoffs, transfers, folder)
-    return verify_collected_transfers(
+    return _verify_collected_transfers(
         plan, handoffs, **config,
         file_evidence={hid: {"sender_files": sender_files,
                              "receiver_files": receiver_files}})
@@ -210,7 +209,7 @@ def _replay_authenticated_single(prepared, folder):
 
 def replay_authenticated_journey_case(name, folder):
     """Enrich the historical two-hop topology with real synthetic PNG bytes."""
-    from handoff_monitor import verify_collected_transfers
+    from handoff_monitor import _verify_collected_transfers
     from test_lot4_png_dimensions import make_png
 
     plan, handoffs = prepare_reception_journey_case(name)
@@ -244,7 +243,7 @@ def replay_authenticated_journey_case(name, folder):
         hid: {"sender_files": {aid: path}}
         for (hid, aid), (path, _) in transfers.items()
     }
-    return verify_collected_transfers(
+    return _verify_collected_transfers(
         plan, handoffs, **config, file_evidence=file_evidence)
 
 

@@ -122,15 +122,7 @@ def _receiver_sign(args):
     # Check receiver-observed bytes before creating any positive signed receipt.
     # The expected digest comes from the supplied sender record. It is only a
     # local consistency target, not an independently authenticated sender claim.
-    manual = (args.plan, args.sent, args.received)
-    if getattr(args, "native_binding", None):
-        if any(value is not None for value in manual):
-            raise ValueError("Ambiguous manual and native receipt inputs")
-        plan, sent, received = _native_sign_inputs(args)
-    else:
-        if not all(manual) or args.artifact_id is None or args.file is None:
-            raise ValueError("Receipt input requires a native binding or legacy manifests")
-        plan, sent, received = (_json(path) for path in manual)
+    plan, sent, received = _native_sign_inputs(args)
     sender_artifacts = [a for a in sent.get("artifacts", [])
                         if isinstance(a, dict) and a.get("artifact_id") == args.artifact_id]
     if len(sender_artifacts) != 1 or not isinstance(
@@ -225,9 +217,9 @@ def build_parser():
     sign = sub.add_parser("receiver-sign", help="Sign recipient-observed bytes")
     for name in ("private-key", "receiver-id", "key-id", "output"):
         sign.add_argument("--" + name, required=True)
-    for name in ("plan", "sent", "received", "artifact-id", "file"):
+    for name in ("artifact-id", "file"):
         sign.add_argument("--" + name)
-    sign.add_argument("--native-binding", help="Trusted local workflow binding (module:callable)")
+    sign.add_argument("--native-binding", required=True, help="Trusted local workflow binding (module:callable)")
 
     check = sub.add_parser("receiver-check", help="Check local received artifact and report reason codes")
     check.add_argument("--file", required=True)

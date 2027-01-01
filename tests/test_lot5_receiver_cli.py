@@ -32,18 +32,39 @@ class ReceiverVerifierCliTests(unittest.TestCase):
         self.artifact = self.receiver / "observed.bin"
         self.raw = b"synthetic receiver-owned bytes for cross-process CLI"
         self.artifact.write_bytes(self.raw)
-        self.docs = {}
+        self.sender_artifact = self.root / "sender-observed.bin"
+        self.sender_artifact.write_bytes(self.raw)
         self.plan, self.sent, self.received = (
             load("run-plan.json"), load("pass-sent.json"),
             load("pass-received.json"))
         for event in (self.sent, self.received):
             event["artifacts"][0]["content_sha256"] = hashlib.sha256(self.raw).hexdigest()
             event["artifacts"][0]["size_bytes"] = len(self.raw)
-        for name, obj in (("plan", self.plan), ("sent", self.sent),
-                          ("received", self.received)):
-            path = self.receiver / (name + ".json")
-            path.write_text(json.dumps(obj), encoding="utf-8")
-            self.docs[name] = path
+        # Simulate a connected native workflow in a separate subprocess.
+        # The fixture's actual source and recipient bytes are observed by the
+        # existing adapters; no manual plan/sent/received files are created.
+        binding = self.root / "native_cli_fixture.py"
+        binding.write_text(
+            "from pathlib import Path\n"
+            "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey\n"
+            "from handoff_monitor import TransferRun, ObservedSender, ObservedReceiver\n"
+            "def resolve(args):\n"
+            + f"    plan = {self.plan!r}\n"
+            + f"    sent = {self.sent!r}\n"
+            + f"    received = {self.received!r}\n"
+            + f"    source = Path({str(self.sender_artifact)!r})\n"
+            + "    target = Path(args.file)\n"
+            + "    run = TransferRun(**plan, participant_ids={sent['from_step']: 'A', sent['to_step']: 'B'})\n"
+            + "    wire = {}\n"
+            + "    def dispatch(data, context, request):\n"
+            + "        wire.update(transfer=context['transfer'])\n"
+            + "        return True\n"
+            + "    sender = ObservedSender(send=dispatch, sender_id='A', key_id='SK', private_key=Ed25519PrivateKey.generate(), resolve=lambda request: dict(run=run, **request))\n"
+            + "    sender.send(dict(from_step=sent['from_step'], to_step=sent['to_step'], artifact=sent['artifacts'][0], file_path=source, contract_id=sent['contract_id'], contract_version=sent['contract_version'], handoff_id=sent['handoff_id'], event_id=sent['event_id'], rule_ids=sent['rule_ids'], lifecycle_events=sent.get('lifecycle_events')))\n"
+            + "    receiver = ObservedReceiver(receive=lambda context, message: target.read_bytes() if target.is_file() else False, receiver_id='B', key_id='RK', private_key=Ed25519PrivateKey.generate(), resolve=lambda message: dict(run=run, transfer=message['transfer'], received_metadata=dict(artifact=received['artifacts'][0], event_id=received['event_id'], rule_ids=received['rule_ids'], lifecycle_events=received.get('lifecycle_events'), file_path=target)))\n"
+            + "    receiver.receive(wire)\n"
+            + "    return dict(run=run, handoff_id=sent['handoff_id'])\n",
+            encoding="utf-8")
         expected = {
             "receiver_id": "B",
             "content_sha256": hashlib.sha256(self.raw).hexdigest(),
@@ -67,6 +88,8 @@ class ReceiverVerifierCliTests(unittest.TestCase):
         completed = subprocess.run(
             [sys.executable, "-m", "handoff_monitor.receiver_cli", *map(str, args)],
             cwd=Path(__file__).resolve().parents[1],
+            env=dict(os.environ, PYTHONPATH=str(self.root) + os.pathsep +
+                     os.environ.get("PYTHONPATH", "")),
             capture_output=True, text=True, timeout=15)
         if success:
             self.assertEqual(0, completed.returncode, completed.stderr)
@@ -89,9 +112,7 @@ class ReceiverVerifierCliTests(unittest.TestCase):
     def sign(self):
         return self.cli(
             "receiver-sign", "--private-key", self.private,
-            "--plan", self.docs["plan"],
-            "--sent", self.docs["sent"],
-            "--received", self.docs["received"],
+            "--native-binding", "native_cli_fixture:resolve",
             "--artifact-id", "ART-001",
             "--file", self.artifact,
             "--receiver-id", "B", "--key-id", "KEY1",
@@ -125,8 +146,7 @@ class ReceiverVerifierCliTests(unittest.TestCase):
         self.artifact.unlink()
         outcome = self.cli(
             "receiver-sign", "--private-key", self.private,
-            "--plan", self.docs["plan"], "--sent", self.docs["sent"],
-            "--received", self.docs["received"], "--artifact-id", "ART-001",
+            "--native-binding", "native_cli_fixture:resolve", "--artifact-id", "ART-001",
             "--file", self.artifact, "--receiver-id", "B",
             "--key-id", "KEY1", "--output", self.receipt, success=False)
         self.assertEqual(("ALERT", "NOT_RECEIVED"),
@@ -138,8 +158,7 @@ class ReceiverVerifierCliTests(unittest.TestCase):
         self.artifact.write_bytes(b"altered receiver bytes")
         outcome = self.cli(
             "receiver-sign", "--private-key", self.private,
-            "--plan", self.docs["plan"], "--sent", self.docs["sent"],
-            "--received", self.docs["received"], "--artifact-id", "ART-001",
+            "--native-binding", "native_cli_fixture:resolve", "--artifact-id", "ART-001",
             "--file", self.artifact, "--receiver-id", "B",
             "--key-id", "KEY1", "--output", self.receipt, success=False)
         self.assertEqual("ALERT", outcome["status"])

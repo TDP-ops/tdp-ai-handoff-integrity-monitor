@@ -178,46 +178,49 @@ def create_authenticated_transfer_collector(sources, *, registry, expected_conte
         max_bytes=max_bytes)
 
 
-def verify_collected_transfers(plan, handoffs=None, *, sources, registry,
-                               sender_ids_by_handoff=None, receiver_ids_by_handoff=None,
-                               related_runs=(),
-                               file_evidence=None, max_bytes=32 * 1024 * 1024,
+def verify_collected_transfers(run, *, sources, registry, related_runs=(),
+                               max_bytes=32 * 1024 * 1024,
                                policy_approvals=None, trusted_issuer_keys=None,
                                issuer_policy_scope=None, revoked_policy_refs=None,
                                revoked_issuer_keys=None, policy_approvals_by_handoff=None,
                                instruction_registry=None):
-    """Collect and verify one declared transfer or a declared journey.
-
-    One invocation performs one collection cycle. Only authorized native
-    logs are supported. Expected identities and measurements come from
-    the verifier's configuration and validated manifests, never the logs.
-    """
-    from .validation import _validators
-    from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS, TransferRun
+    """Verify a connected native run without user-supplied manifest files."""
+    from .transport_adapter import TransferRun
     from .core import finding
 
-    if isinstance(plan, TransferRun):
-        if any(value is not None for value in (handoffs, sender_ids_by_handoff,
-                                               receiver_ids_by_handoff, file_evidence)):
-            return {"verdict": "ALERT", "findings": [
-                finding("AMBIGUOUS_NATIVE_TRANSFER_INPUTS", "ALERT")], "collection_results": {}}
-        try:
-            native = plan.verification_inputs(related_runs=related_runs)
-        except (ValueError, TypeError, KeyError) as exc:
-            return {"verdict": "ALERT", "findings": [
-                finding("INVALID_NATIVE_TRANSFER_CONTEXT", "ALERT",
-                        explanation=str(exc))], "collection_results": {}}
-        except LookupError as exc:
-            return {"verdict": "UNKNOWN", "findings": [
-                finding("NATIVE_TRANSFER_OBSERVATION_MISSING", "UNKNOWN",
-                        explanation=str(exc))], "collection_results": {}}
-        plan, handoffs = native["plan"], native["handoffs"]
-        sender_ids_by_handoff = native["sender_ids_by_handoff"]
-        receiver_ids_by_handoff = native["receiver_ids_by_handoff"]
-        file_evidence = native["file_evidence"]
-    elif related_runs:
+    if not isinstance(run, TransferRun):
         return {"verdict": "ALERT", "findings": [
             finding("INVALID_NATIVE_TRANSFER_INPUTS", "ALERT")], "collection_results": {}}
+    try:
+        native = run.verification_inputs(related_runs=related_runs)
+    except (ValueError, TypeError, KeyError) as exc:
+        return {"verdict": "ALERT", "findings": [
+            finding("INVALID_NATIVE_TRANSFER_CONTEXT", "ALERT",
+                    explanation=str(exc))], "collection_results": {}}
+    except LookupError as exc:
+        return {"verdict": "UNKNOWN", "findings": [
+            finding("NATIVE_TRANSFER_OBSERVATION_MISSING", "UNKNOWN",
+                    explanation=str(exc))], "collection_results": {}}
+    return _verify_collected_transfers(
+        **native, sources=sources, registry=registry, max_bytes=max_bytes,
+        policy_approvals=policy_approvals, trusted_issuer_keys=trusted_issuer_keys,
+        issuer_policy_scope=issuer_policy_scope, revoked_policy_refs=revoked_policy_refs,
+        revoked_issuer_keys=revoked_issuer_keys,
+        policy_approvals_by_handoff=policy_approvals_by_handoff,
+        instruction_registry=instruction_registry)
+
+
+def _verify_collected_transfers(plan, handoffs, *, sources, registry,
+                                sender_ids_by_handoff, receiver_ids_by_handoff,
+                                file_evidence=None, max_bytes=32 * 1024 * 1024,
+                                policy_approvals=None, trusted_issuer_keys=None,
+                                issuer_policy_scope=None, revoked_policy_refs=None,
+                                revoked_issuer_keys=None, policy_approvals_by_handoff=None,
+                                instruction_registry=None):
+    """Internal verifier for resolved manifests and deterministic replay fixtures."""
+    from .validation import _validators
+    from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+    from .core import finding
 
     validators = _validators()
     if (not validators["run_plan"].is_valid(plan)

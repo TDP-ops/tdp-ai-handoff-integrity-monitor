@@ -275,7 +275,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import verify_collected_transfers
+        from handoff_monitor import _verify_collected_transfers
 
         with TemporaryDirectory() as folder:
             plan, sent, received, sender_files, receiver_files = (
@@ -294,7 +294,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     sender_files[aid], lambda buffer: buffer[0] if buffer else None)
             handoffs = [{"sent": sent, "received": received}]
             config = prepare_authenticated_replay(plan, handoffs, transfers, folder)
-            result = verify_collected_transfers(
+            result = _verify_collected_transfers(
                 plan, handoffs, **config,
                 file_evidence={hid: {"sender_files": sender_files,
                                      "receiver_files": receiver_files}})
@@ -312,7 +312,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import verify_collected_transfers
+        from handoff_monitor import _verify_collected_transfers
 
         for output, expected_status in (
                 (b"Y\n2\n", "PASS_SCOPED"),
@@ -341,7 +341,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     config = prepare_authenticated_replay(
                         plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
                         directory)
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
                     observation = result["transfer_result"]["artifacts"][aid]
@@ -393,7 +393,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import (verify_collected_transfers,
+        from handoff_monitor import (_verify_collected_transfers,
             execute_authorized_transformation, finalize_authorized_transformation)
 
         for output, expected_status in (
@@ -423,7 +423,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     config = prepare_authenticated_replay(
                         plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
                         directory)
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
                     observation = result["transfer_result"]["artifacts"][aid]
@@ -487,7 +487,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import (verify_collected_transfers,
+        from handoff_monitor import (_verify_collected_transfers,
             execute_authorized_transformation, finalize_authorized_transformation)
 
         for output, expected_status in (
@@ -522,7 +522,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     config = prepare_authenticated_replay(
                         plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
                         directory)
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
                     observation = result["transfer_result"]["artifacts"][aid]
@@ -597,7 +597,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import verify_collected_transfers
+        from handoff_monitor import _verify_collected_transfers
 
         for output, expected_status in (
                 (b'{"Y":2}', "PASS_SCOPED"),
@@ -626,7 +626,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     config = prepare_authenticated_replay(
                         plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
                         directory)
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
                     observation = result["transfer_result"]["artifacts"][aid]
@@ -678,7 +678,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import verify_collected_transfers
+        from handoff_monitor import _verify_collected_transfers
 
         for output, expected_status in (
                 (b"first\nthird\n", "PASS_SCOPED"),
@@ -707,7 +707,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     config = prepare_authenticated_replay(
                         plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
                         directory)
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
                     observation = result["transfer_result"]["artifacts"][aid]
@@ -759,7 +759,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import verify_collected_transfers
+        from handoff_monitor import _verify_collected_transfers
 
         from test_png_transform_integrity import png
 
@@ -790,7 +790,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     config = prepare_authenticated_replay(
                         plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
                         directory)
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
                     observation = result["transfer_result"]["artifacts"][aid]
@@ -842,7 +842,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import verify_collected_transfers
+        from handoff_monitor import _verify_collected_transfers
 
         from test_wav_transform_integrity import wav
 
@@ -873,7 +873,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     config = prepare_authenticated_replay(
                         plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
                         directory)
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
                     observation = result["transfer_result"]["artifacts"][aid]
@@ -925,7 +925,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import verify_collected_transfers
+        from handoff_monitor import _verify_collected_transfers
 
         from test_sqlite_transform_integrity import database, A, B
 
@@ -956,7 +956,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     config = prepare_authenticated_replay(
                         plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
                         directory)
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
                     observation = result["transfer_result"]["artifacts"][aid]
@@ -1008,7 +1008,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import verify_collected_transfers
+        from handoff_monitor import _verify_collected_transfers
 
         import io
         import zipfile
@@ -1054,7 +1054,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     config = prepare_authenticated_replay(
                         plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
                         directory)
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
                     self.assertIn("transfer_result", result, result)
@@ -1107,7 +1107,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import verify_collected_transfers
+        from handoff_monitor import _verify_collected_transfers
 
         from test_lot4_docx_paragraphs import build_docx
         A = "body:0/run:0/text:0"
@@ -1140,7 +1140,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     config = prepare_authenticated_replay(
                         plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
                         directory)
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
                     self.assertIn("transfer_result", result, result)
@@ -1193,7 +1193,7 @@ class InstructionRegistryTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from scripts.compare_lot4_enriched_unknowns import (
             prepare_authenticated_replay, prepare_reception_format_case)
-        from handoff_monitor import verify_collected_transfers
+        from handoff_monitor import _verify_collected_transfers
 
         from test_pdf_transform_integrity import pdf, A, B, NEW, OTHER, digest
 
@@ -1224,7 +1224,7 @@ class InstructionRegistryTests(unittest.TestCase):
                     config = prepare_authenticated_replay(
                         plan, hops, {(hid, aid): (files[aid], lambda buffer: buffer[0])},
                         directory)
-                    result = verify_collected_transfers(
+                    result = _verify_collected_transfers(
                         plan, hops, **config,
                         file_evidence={hid: {"sender_files": files}})
                     self.assertIn("transfer_result", result, result)
