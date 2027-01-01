@@ -76,6 +76,55 @@ def replay_authority_cases():
                                                 "contract_id", "contract_version")},
                     **{k: event[k] for k in ("policy_ref", "step_id", "artifact_id",
                                             "event_type", "event_id")})
+        if name == "declared_rejection_untrusted":
+            import hashlib
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
+            from handoff_monitor import verify_collected_transfers
+            from scripts.compare_lot4_enriched_unknowns import prepare_authenticated_replay
+            from test_png_transform_integrity import png
+
+            raw = png([0] * 27)
+            reason = received["lifecycle_events"][0]["reason"]
+            aid = received["lifecycle_events"][0]["artifact_id"]
+            hid = sent["handoff_id"]
+            with TemporaryDirectory() as folder:
+                files = {}
+                for role, manifest in (("sent", sent), ("received", received)):
+                    artifact = next(a for a in manifest["artifacts"] if a["artifact_id"] == aid)
+                    artifact.update(content_sha256=hashlib.sha256(raw).hexdigest(),
+                                    size_bytes=len(raw))
+                    path = Path(folder) / (role + ".png")
+                    path.write_bytes(raw)
+                    files[role] = {aid: path}
+                hops = [{"sent": sent, "received": received}]
+                config = prepare_authenticated_replay(
+                    plan, hops, {(hid, aid): (files["sent"][aid],
+                                              lambda buffer: buffer[0])}, folder,
+                    rejection_callbacks={(hid, aid): lambda data: {
+                        "rejected": data == raw, "reason": reason}})
+                result = verify_collected_transfers(
+                    plan, hops, **config,
+                    file_evidence={hid: {"sender_files": files["sent"],
+                                         "receiver_files": files["received"]}},
+                    policy_approvals=approvals,
+                    trusted_issuer_keys={("ISSUER", "KEY"): key.public_key().public_bytes(
+                        Encoding.Raw, PublicFormat.Raw)},
+                    issuer_policy_scope={"ISSUER": scope},
+                    revoked_policy_refs=set(), revoked_issuer_keys=set())
+            outcome = result["transfer_result"]["artifacts"][aid]
+            if (result["verdict"] != "ALERT" or outcome["code"] != "ARTIFACT_REJECTED"
+                    or outcome["checks"]["arrival"]["status"] != "VERIFIED"
+                    or outcome.get("reported_rejection_reason") != reason):
+                raise AssertionError(result)
+            rows.append({"case": name, "verdict": result["verdict"],
+                         "policy_status": result["policy_status"],
+                         "policy_results": result["policy_results"],
+                         "findings": result.get("findings", []),
+                         "transfer_outcome": outcome,
+                         "added_evidence": ["signed_authority", "signed_arrival",
+                                            "signed_post_arrival_rejection"]})
+            continue
         # The replacement replay now supplies both independently materialized
         # files to the existing comparator. File paths alone do not establish
         # authenticated replacement custody.
@@ -173,7 +222,8 @@ class Group2UnknownAudit(unittest.TestCase):
                 else:
                     self.assertEqual("VERIFIED_POLICY_AUTHORIZATIONS",
                                      row["policy_status"], row)
-                self.assertEqual("UNKNOWN", row["verdict"], row)
+                self.assertEqual("ALERT" if row["case"] == "declared_rejection_untrusted"
+                                 else "UNKNOWN", row["verdict"], row)
 
     def test_original_untrusted_claims_do_not_become_pass(self):
         rows = audit_group2()
