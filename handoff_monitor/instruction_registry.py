@@ -26,13 +26,13 @@ class InstructionRegistry:
         with self._lock:
             return tuple(deepcopy(list(self._transfer_instructions.values())))
 
-    def _record_authenticated_transfer(self, *, plan, sent, artifact, dispatch, arrival):
+    def _record_authenticated_transfer(self, *, plan, sent, artifact, dispatch, arrival, snapshots=None):
         """Record only envelopes already authenticated by the existing custody check.
 
         Transfer instructions are observations, never policy grants. In particular,
         this method cannot register, activate or close an authorized transformation.
         """
-        from .receiver_evidence import _compare_instruction_commitments
+        from .receiver_evidence import _compare_instruction_commitments, instruction_commitment
         from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
 
         reports = {"sent": dispatch, "received": arrival}
@@ -85,6 +85,17 @@ class InstructionRegistry:
                 commitment["sent"], commitment["received"])
             integrity.update(context=deepcopy(context), contract_reference=deepcopy(reference),
                              commitments=deepcopy(commitment))
+            if snapshots is not None:
+                verified_content = {}
+                for side, snapshot in snapshots.items():
+                    if side not in commitment or commitment[side] is None:
+                        continue
+                    if instruction_commitment(snapshot) != commitment[side]:
+                        integrity.update(status="ALERT", reason="instruction_snapshot_mismatch")
+                        continue
+                    if commitment[side]["status"] == "OBSERVED":
+                        verified_content[side] = deepcopy(snapshot["content"])
+                record["authenticated_content"] = verified_content
             record["integrity"] = deepcopy(integrity)
             self._transfer_instructions[key] = record
             return integrity

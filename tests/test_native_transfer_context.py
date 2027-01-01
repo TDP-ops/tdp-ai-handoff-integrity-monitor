@@ -327,8 +327,13 @@ class NativeTransferContextTests(unittest.TestCase):
                 registry.enroll_transfer_source(source_id=source_id, location=path,
                     stage=stage, participant_id=participant, key_id=key_id)
                 sources[source_id] = path
+            instructions = InstructionRegistry(run_a.run_id)
             verified = verify_collected_transfers(
-                run_a, related_runs=[run_b], sources=sources, registry=registry)
+                run_a, related_runs=[run_b], sources=sources, registry=registry,
+                instruction_registry=instructions)
+            self.assertEqual(instructions.transfer_instructions[0]["authenticated_content"],
+                             {"sent": b"check X", "received": b"check X"})
+            self.assertEqual(instructions.active_for(artifact_id=aid), [])
             self.assertEqual(verified["transfer_result"]["artifacts"][aid][
                 "instruction_integrity"]["reason"], "instruction_content_matches")
             self.assertEqual(verified["transfer_result"]["artifacts"][aid]["status"], "VERIFIED")

@@ -202,7 +202,7 @@ class TransferRun:
 
         if not grouped:
             raise LookupError("No native transfer observations available")
-        handoffs, sender_ids, receiver_ids, files = [], {}, {}, {}
+        handoffs, sender_ids, receiver_ids, files, snapshots = [], {}, {}, {}, {}
         for hid, records in grouped.items():
             item = {}
             evidence = {}
@@ -222,6 +222,10 @@ class TransferRun:
                          if r.get("file_path") is not None}
                 if paths:
                     evidence["sender_files" if side == "sent" else "receiver_files"] = paths
+            snapshots[hid] = {}
+            for (side, aid), record in records.items():
+                snapshot = {k: deepcopy(record[k]) for k in ("status", "content") if k in record}
+                snapshots[hid].setdefault(aid, {})[side] = snapshot
             handoffs.append(item)
             if (item["sent"]["from_step"] not in participants
                     or item["sent"]["to_step"] not in participants):
@@ -234,7 +238,7 @@ class TransferRun:
             handoffs.sort(key=lambda hop: order[hop["sent"]["from_step"]])
         return dict(plan=deepcopy(self._plan), handoffs=handoffs,
                     sender_ids_by_handoff=sender_ids, receiver_ids_by_handoff=receiver_ids,
-                    file_evidence=files)
+                    file_evidence=files, instruction_snapshots=snapshots)
 
     def _prepare(self, *, from_step, to_step, artifact, file_path,
                  contract_id=None, contract_version=None, rule_ids=(),

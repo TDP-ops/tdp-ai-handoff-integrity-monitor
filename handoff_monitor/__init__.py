@@ -19,7 +19,7 @@ def compare_handoff_complete_validated(plan, sent, received, *,
                                        formula_change_policies=None, transfer_evidence=None,
                                        transfer_registry=None, expected_sender_id=None,
                                        expected_receiver_id=None, collected_transfer=False,
-                                       instruction_registry=None, **kwargs):
+                                       instruction_registry=None, instruction_snapshots=None, **kwargs):
     """Recommended schema-first single-hop API with local format evidence.
 
     Performs existing strict validation, then scoped local format, PDF,
@@ -42,7 +42,8 @@ def compare_handoff_complete_validated(plan, sent, received, *,
     transfer = compare_transfer_evidence(
         plan, sent, registry=transfer_registry, evidence_by_artifact=transfer_evidence,
         expected_sender_id=expected_sender_id, expected_receiver_id=expected_receiver_id,
-        collected=collected_transfer, instruction_registry=instruction_registry)
+        collected=collected_transfer, instruction_registry=instruction_registry,
+        **({"instruction_snapshots": instruction_snapshots} if instruction_snapshots is not None else {}))
     return merge_transfer_result(local, transfer, received=received,
                                  sender_files=sender_files)
 
@@ -58,7 +59,7 @@ def compare_journey_complete_validated(
         outcome_reports_by_handoff=None, receiver_registry=None,
         receiver_ids_by_handoff=None, transfer_evidence_by_handoff=None,
         transfer_registry=None, sender_ids_by_handoff=None, collected_transfer=False,
-        instruction_registry=None):
+        instruction_registry=None, instruction_snapshots=None):
     """Validated multi-hop format and optional signed receiver observations."""
     from .journey_complete import compare_journey_complete_validated as validated
     return validated(
@@ -68,7 +69,8 @@ def compare_journey_complete_validated(
         receiver_ids_by_handoff=receiver_ids_by_handoff,
         transfer_evidence_by_handoff=transfer_evidence_by_handoff,
         transfer_registry=transfer_registry, sender_ids_by_handoff=sender_ids_by_handoff,
-        collected_transfer=collected_transfer, instruction_registry=instruction_registry)
+        collected_transfer=collected_transfer, instruction_registry=instruction_registry,
+        **({"instruction_snapshots": instruction_snapshots} if instruction_snapshots is not None else {}))
 
 
 def compare_journey_validated(plan, handoffs, *, file_evidence=None):
@@ -216,7 +218,7 @@ def _verify_collected_transfers(plan, handoffs, *, sources, registry,
                                 policy_approvals=None, trusted_issuer_keys=None,
                                 issuer_policy_scope=None, revoked_policy_refs=None,
                                 revoked_issuer_keys=None, policy_approvals_by_handoff=None,
-                                instruction_registry=None):
+                                instruction_registry=None, instruction_snapshots=None):
     """Internal verifier for resolved manifests and deterministic replay fixtures."""
     from .validation import _validators
     from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
@@ -296,12 +298,16 @@ def _verify_collected_transfers(plan, handoffs, *, sources, registry,
                 transfer_registry=registry, expected_sender_id=sender_ids_by_handoff[hid],
                 expected_receiver_id=receiver_ids_by_handoff[hid],
                 collected_transfer=collected,
-                instruction_registry=instruction_registry if collected else None)
+                instruction_registry=instruction_registry if collected else None,
+                **({"instruction_snapshots": instruction_snapshots.get(hid, {})}
+                   if collected and instruction_snapshots is not None else {}))
         return compare_journey_complete_validated(
             plan, handoffs, file_evidence=evidence, transfer_registry=registry,
             sender_ids_by_handoff=sender_ids_by_handoff,
             receiver_ids_by_handoff=receiver_ids_by_handoff,
             collected_transfer=collected,
+            **({"instruction_snapshots": instruction_snapshots}
+               if collected and instruction_snapshots is not None else {}),
             **({"instruction_registry": instruction_registry}
                if collected and isinstance(instruction_registry, InstructionRegistry)
                and instruction_registry._run_id == plan["run_id"] else {}))

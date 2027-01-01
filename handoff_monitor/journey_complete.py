@@ -134,7 +134,7 @@ def compare_journey_complete_validated(
         outcome_reports_by_handoff=None, receiver_registry=None,
         receiver_ids_by_handoff=None, transfer_evidence_by_handoff=None,
         transfer_registry=None, sender_ids_by_handoff=None, collected_transfer=False,
-        instruction_registry=None):
+        instruction_registry=None, instruction_snapshots=None):
     """Combine strict journey checks with supported local format checks per hop.
 
     file_evidence maps handoff_id -> {"sender_files": ..., "receiver_files": ...}.
@@ -232,7 +232,9 @@ def compare_journey_complete_validated(
                                           transfer_evidence_by_handoff.get(hid, {})),
                     expected_sender_id=sender_ids_by_handoff.get(hid),
                     expected_receiver_id=receiver_ids_by_handoff.get(hid),
-                    collected=collected_transfer, instruction_registry=capture_registry)
+                    collected=collected_transfer, instruction_registry=capture_registry,
+                    **({"instruction_snapshots": instruction_snapshots.get(hid, {})}
+                       if instruction_snapshots is not None else {}))
                 transfers[hid] = transfer
                 enhanced[index] = merge_transfer_result(
                     enhanced[index], transfer, received=hop['received'],

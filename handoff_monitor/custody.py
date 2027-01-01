@@ -249,7 +249,7 @@ def compare_handoff_with_custody(
 
 def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
                               expected_sender_id, expected_receiver_id, collected=False,
-                              instruction_registry=None):
+                              instruction_registry=None, instruction_snapshots=None):
     """Correlate independently pinned sender and receiver observations.
 
     This scoped result does not replace the core integrity or policy verdict.
@@ -300,7 +300,9 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
                 "status": "ALERT", "reason": "instruction_registry_invalid"}
             return
         outcome["instruction_integrity"] = instruction_registry._record_authenticated_transfer(
-            plan=plan, sent=sent, artifact=artifact, dispatch=dispatch, arrival=arrival)
+            plan=plan, sent=sent, artifact=artifact, dispatch=dispatch, arrival=arrival,
+            **({"snapshots": instruction_snapshots.get(artifact["artifact_id"], {})}
+               if instruction_snapshots is not None else {}))
 
     for aid in sorted(required | (set(inventory) if collected else set(evidence_by_artifact))):
         artifact = inventory.get(aid)
