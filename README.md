@@ -120,6 +120,94 @@ Raw instruction snapshots may contain sensitive data and must remain
 within the authorized observation boundary; do not publish them or commit
 them to this repository.
 
+### Connecting a host workflow
+
+1. Bind the run to the host's actual workflow metadata. Use the same run
+   identity, plan version and contract declarations at each boundary.
+   Supply explicit routes for DAG workflows.
+2. Wrap the host's existing send and receive operations with the native
+   adapters. The sender resolver supplies the local artifact path,
+   destination and original instructions. The receiver resolver supplies
+   the received transfer metadata and independently observed instructions.
+   Omit the instruction field when observation is unavailable; use
+   `None` only for explicitly observed absence.
+3. Carry the adapter-generated `context["transfer"]` alongside the
+   artifact through the host transport. The receiver callback returns
+   actual received bytes, `False` for an explicit negative result, or
+   `None` for an indeterminate result. The sender callback returns
+   `True` only for confirmed transport acceptance, not remote receipt.
+4. Enroll participant keys and authorized signed-report sources in the
+   verifier-owned `ReceiverTrustRegistry`. Keep private signing keys
+   at their respective boundaries. Persist signed reports using the
+   existing collector's supported log formats.
+5. Call `verify_collected_transfers` with the native run, related runs,
+   authorized sources and trust registry. Inspect both the transfer
+   outcome and instruction-integrity findings. Supply independently
+   authenticated policy approvals when checking authorized changes.
+
+### Integration example
+
+The following binding pattern uses host-provided callbacks and keys.
+It is not a standalone transport implementation.
+
+```python
+from handoff_monitor.transport_adapter import (
+    TransferRun, ObservedSender, ObservedReceiver,
+)
+from handoff_monitor import verify_collected_transfers
+
+# Host-provided workflow identities and independently provisioned keys.
+run_a = TransferRun(steps=["A", "B"],
+                    participant_ids={"A": "S", "B": "R"})
+run_b = TransferRun(steps=["A", "B"], run_id=run_a.run_id,
+                    plan_version=run_a.plan_version)
+
+sender = ObservedSender(
+    send=host_send, sender_id="S", key_id="KS",
+    private_key=sender_key,
+    resolve=lambda request: dict(run=run_a, **request),
+)
+receiver = ObservedReceiver(
+    receive=host_receive, receiver_id="R", key_id="KR",
+    private_key=receiver_key,
+    resolve=lambda message: dict(
+        run=run_b, transfer=message["transfer"],
+        instructions=message["instructions"],
+    ),
+)
+
+# host_send(data, context, request) carries context["transfer"].
+# host_receive(context, message) returns locally observed bytes.
+outgoing = sender.send(dict(
+    from_step="A", to_step="B", file_path=source_path,
+    artifact={"kind": "text"}, instructions=original_instructions,
+))
+# The host obtains received_message through its own transport.
+data, incoming = receiver.receive(received_message)
+
+# The host persists outgoing["dispatch"] and incoming in enrolled
+# report sources before verification.
+result = verify_collected_transfers(
+    run_a, related_runs=[run_b], sources=authorized_sources,
+    registry=trust_registry,
+)
+```
+
+For a complete executable synthetic example, including temporary files,
+key enrollment, report-source enrollment and verification assertions, see
+[`test_native_run_feeds_existing_verifier_without_manifest_files`](tests/test_native_transfer_context.py)
+in the native integration regression suite. The test can be run from the
+repository root with:
+
+```sh
+python -m unittest discover -s tests -p test_native_transfer_context.py
+```
+
+Use the repository's CI dependencies for this test. The synthetic example
+generates ephemeral keys locally; production integrations must establish
+participant trust independently and must not use synthetic key enrollment
+as evidence of external identity.
+
 ## Scoped summary integrity (experimental, Lot 5)
 
 A separate, optional local adapter is available:
