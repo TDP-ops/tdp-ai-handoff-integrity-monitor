@@ -96,6 +96,30 @@ class InstructionRegistry:
                     if commitment[side]["status"] == "OBSERVED":
                         verified_content[side] = deepcopy(snapshot["content"])
                 record["authenticated_content"] = verified_content
+                # Native structured grants already carry the target step and
+                # artifact. Observing them does not establish policy authority.
+                content = verified_content.get("sent")
+                candidates = content if isinstance(content, (list, tuple)) else [content]
+                targets = []
+                unresolved = 0
+                for candidate in candidates:
+                    if content is None:
+                        break
+                    body = candidate.get("body") if isinstance(candidate, dict) else None
+                    if (not isinstance(body, dict)
+                            or body.get("version") != "tdp-policy-grant-v3"
+                            or body.get("run_id") != self._run_id
+                            or body.get("artifact_id") != context["artifact_id"]
+                            or body.get("step_id") not in plan["steps"]
+                            or not isinstance(body.get("instruction"), dict)):
+                        unresolved += 1
+                        continue
+                    targets.append({"origin_step": context["from_step"],
+                                    "artifact_id": context["artifact_id"],
+                                    "target_step": body["step_id"],
+                                    "candidate": deepcopy(candidate)})
+                record["observed_targets"] = targets
+                record["unresolved_target_count"] = unresolved
             record["integrity"] = deepcopy(integrity)
             self._transfer_instructions[key] = record
             return integrity
