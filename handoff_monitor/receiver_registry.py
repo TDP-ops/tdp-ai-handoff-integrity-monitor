@@ -399,6 +399,10 @@ class ReceiverTrustRegistry:
             if not isinstance(report, dict) or set(report) != {"body", "signature"}:
                 raise ValueError("Invalid report")
             body = report["body"]
+            if stage == "receiver_rejection" and isinstance(body, dict) and "reason" in body:
+                fields.add("reason")
+                if not isinstance(body["reason"], str) or not body["reason"].strip():
+                    raise ValueError("Invalid rejection reason")
             if not isinstance(body, dict) or set(body) != fields:
                 raise ValueError("Invalid fields")
             if body["stage"] != stage or body["version"] != version:
@@ -406,7 +410,7 @@ class ReceiverTrustRegistry:
             if codes and body["code"] not in codes:
                 raise ValueError("Invalid outcome")
             for name in fields - {"version", "stage", "code", "attempt_number",
-                                  "retry_of_handoff_id", "content_sha256", "size_bytes"}:
+                                  "retry_of_handoff_id", "content_sha256", "size_bytes", "reason"}:
                 if not isinstance(body[name], str) or not IDENTIFIER.fullmatch(body[name]):
                     raise ValueError("Invalid identifier")
             retry = body["retry_of_handoff_id"]
