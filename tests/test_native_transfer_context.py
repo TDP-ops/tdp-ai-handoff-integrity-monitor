@@ -344,6 +344,51 @@ class NativeTransferContextTests(unittest.TestCase):
             self.assertEqual(args.artifact_id, aid)
             self.assertEqual(Path(args.file), destination)
 
+    def test_native_transport_exceptions_are_not_rejections(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "artifact"
+            path.write_bytes(b"artifact")
+            for failure in (TimeoutError, ConnectionError, OSError):
+                with self.subTest(failure=failure.__name__):
+                    run_a = TransferRun(steps=["A", "B"])
+                    run_b = TransferRun(steps=["A", "B"], run_id=run_a.run_id,
+                                        plan_version=run_a.plan_version)
+                    wire = {}
+                    calls = []
+
+                    def dispatch(data, context, request):
+                        calls.append("send")
+                        wire["transfer"] = context["transfer"]
+                        raise failure("transport failure")
+
+                    def receive(context, message):
+                        calls.append("receive")
+                        raise failure("receiver failure")
+
+                    sender = ObservedSender(send=dispatch, sender_id="S", key_id="KS",
+                        private_key=Ed25519PrivateKey.generate(),
+                        resolve=lambda request: dict(run=run_a, **request))
+                    receiver = ObservedReceiver(receive=receive, receiver_id="R",
+                        key_id="KR", private_key=Ed25519PrivateKey.generate(),
+                        resolve=lambda message: dict(run=run_b,
+                            transfer=message["transfer"]))
+                    outgoing = sender.send(dict(from_step="A", to_step="B",
+                        artifact={"kind": "other"}, file_path=path,
+                        instructions=b"check X"))
+                    self.assertEqual(outgoing["dispatch"]["body"]["code"],
+                                     "DISPATCH_OUTCOME_UNKNOWN")
+                    data, incoming = receiver.receive(wire)
+                    self.assertIsNone(data)
+                    self.assertEqual(incoming["body"]["code"], "ARRIVAL_OUTCOME_UNKNOWN")
+                    self.assertIsNone(incoming["body"]["content_sha256"])
+                    self.assertIsNone(incoming["body"]["size_bytes"])
+                    self.assertEqual(calls, ["send", "receive"])
+                    self.assertEqual(run_a.instruction_observations[0]["content"], b"check X")
+                    self.assertEqual(run_b.instruction_observations[0]["status"], "NOT_OBSERVED")
+                    observed = run_b.instruction_observations[0]["manifest"]["artifacts"][0]
+                    self.assertEqual(observed["observation"]["access"], "unavailable")
+                    self.assertNotIn("content_sha256", observed)
+
     def test_does_not_invent_contract(self):
         run = TransferRun(steps=["A", "B"], contracts=[], critical_rule_ids=[])
         sender = ObservedSender(
