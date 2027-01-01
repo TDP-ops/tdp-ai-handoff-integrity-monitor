@@ -270,7 +270,9 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
         sent["contract_id"], sent["contract_version"], sent["from_step"], sent["to_step"])]
     if len(contracts) != 1 or sent.get("attempt_number", 1) > contracts[0].get("max_attempts", 1):
         return result("ALERT", "CONTRACT_MISMATCH")
-    if (not callable(getattr(registry, "verify_transfer_event", None))
+    from .transport_adapter import TransferRun
+    direct = collected and isinstance(registry, TransferRun) and registry.direct_observation
+    if (not (direct or callable(getattr(registry, "verify_transfer_event", None)))
             or not isinstance(expected_sender_id, str) or not expected_sender_id
             or not isinstance(expected_receiver_id, str) or not expected_receiver_id):
         return result("UNKNOWN", "TRANSFER_VERIFIER_UNAVAILABLE")
@@ -301,6 +303,7 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
             return
         outcome["instruction_integrity"] = instruction_registry._record_authenticated_transfer(
             plan=plan, sent=sent, artifact=artifact, dispatch=dispatch, arrival=arrival,
+            **({"authentication": "VERIFIED_DIRECT_OBSERVATION"} if direct else {}),
             **({"snapshots": instruction_snapshots.get(artifact["artifact_id"], {})}
                if instruction_snapshots is not None else {}))
 
@@ -318,9 +321,9 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
             results[aid] = correlate_collected_transfer_checks(checks)
             track_instructions(artifact, results[aid],
                 checks["dispatch"].get("dispatch") if checks["dispatch"].get(
-                    "authentication_status") == "VERIFIED_SIGNATURE" else None,
+                    "authentication_status") in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION") else None,
                 checks["arrival"].get("arrival") if checks["arrival"].get(
-                    "authentication_status") == "VERIFIED_SIGNATURE" else None)
+                    "authentication_status") in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION") else None)
             continue
         if bundle is None:
             results[aid] = result("UNKNOWN", "TRANSFER_EVIDENCE_MISSING")
@@ -421,28 +424,36 @@ def read_collected_transfer_checks(plan, sent, *, registry, artifact_id,
 def read_collected_rejection_check(*, registry, arrival, expected_sender_id,
                                    expected_receiver_id):
     """Retrieve rejection evidence bound to an authenticated arrival."""
-    from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+    from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS, TransferRun
 
-    if registry is None or arrival.get("authentication_status") != "VERIFIED_SIGNATURE":
+    authentication = arrival.get("authentication_status")
+    if registry is None or authentication not in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION"):
         return {"status": "UNKNOWN", "reason": "authenticated_arrival_unavailable"}
     body = arrival.get("arrival", {}).get("body", {})
     if body.get("code") != "ARRIVAL_OBSERVED" or not all(
             field in body for field in TRANSFER_EVENT_CONTEXT_FIELDS):
         return {"status": "UNKNOWN", "reason": "observed_arrival_unavailable"}
     context = {field: body[field] for field in TRANSFER_EVENT_CONTEXT_FIELDS}
-    pair = registry.match_pending_transfer(
-        context=context, expected_sender_id=expected_sender_id,
-        expected_receiver_id=expected_receiver_id)
-    rejection = pair.get("evidence", {}).get("rejection")
-    if pair.get("status") == "ALERT":
-        return {"status": "ALERT", "reason": pair.get("reason")}
-    if not rejection or pair.get("checks", {}).get("rejection", {}).get(
-            "status") != "VERIFIED_SIGNATURE":
-        return {"status": "UNKNOWN", "reason": "rejection_evidence_unavailable"}
+    if isinstance(registry, TransferRun) and registry.direct_observation:
+        check = registry._read_direct_observation(
+            "rejection", dict(context, receiver_id=expected_receiver_id))
+        if check["status"] != "VERIFIED_DIRECT_OBSERVATION":
+            return check
+        rejection = check["rejection"]
+    else:
+        pair = registry.match_pending_transfer(
+            context=context, expected_sender_id=expected_sender_id,
+            expected_receiver_id=expected_receiver_id)
+        rejection = pair.get("evidence", {}).get("rejection")
+        if pair.get("status") == "ALERT":
+            return {"status": "ALERT", "reason": pair.get("reason")}
+        if not rejection or pair.get("checks", {}).get("rejection", {}).get(
+                "status") != "VERIFIED_SIGNATURE":
+            return {"status": "UNKNOWN", "reason": "rejection_evidence_unavailable"}
     if any(rejection["body"].get(field) != body.get(field) for field in (
             "arrival_id", "content_sha256", "size_bytes", "receiver_id")):
         return {"status": "ALERT", "reason": "rejection_arrival_conflict"}
-    return {"status": "VERIFIED", "authentication_status": "VERIFIED_SIGNATURE",
+    return {"status": "VERIFIED", "authentication_status": authentication,
             "rejection": rejection}
 
 
@@ -460,8 +471,8 @@ def correlate_collected_transfer_checks(checks):
 
     dcode = dispatch.get("dispatch_status")
     acode = arrival.get("arrival_status")
-    d_authenticated = dispatch.get("authentication_status") == "VERIFIED_SIGNATURE"
-    a_authenticated = arrival.get("authentication_status") == "VERIFIED_SIGNATURE"
+    d_authenticated = dispatch.get("authentication_status") in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION")
+    a_authenticated = arrival.get("authentication_status") in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION")
     # An authenticated observed arrival can contradict rejection even when
     # the received bytes fail the expected measurement comparison.
     observed = (a_authenticated and arrival.get("code") == "ARRIVAL_OBSERVED")
@@ -480,7 +491,7 @@ def correlate_collected_transfer_checks(checks):
     if rejection.get("status") == "ALERT":
         return result("ALERT", "REJECTION_EVIDENCE_INVALID")
     if (observed and rejection.get("status") == "VERIFIED"
-            and rejection.get("authentication_status") == "VERIFIED_SIGNATURE"):
+            and rejection.get("authentication_status") in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION")):
         outcome = result("ALERT", "ARTIFACT_REJECTED")
         reason = rejection["rejection"]["body"].get("reason")
         if reason is not None:
@@ -500,3 +511,4 @@ def correlate_collected_transfer_checks(checks):
     if (a["content_sha256"], a["size_bytes"]) != (b["content_sha256"], b["size_bytes"]):
         return result("ALERT", "TRANSFER_BYTES_MISMATCH")
     return result("VERIFIED", "MATCHING_COLLECTED_TRANSFER_OBSERVATIONS")
+

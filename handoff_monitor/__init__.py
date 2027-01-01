@@ -180,7 +180,7 @@ def create_authenticated_transfer_collector(sources, *, registry, expected_conte
         max_bytes=max_bytes)
 
 
-def verify_collected_transfers(run, *, sources, registry, related_runs=(),
+def verify_collected_transfers(run, *, sources=None, registry=None, related_runs=(),
                                max_bytes=32 * 1024 * 1024,
                                policy_approvals=None, trusted_issuer_keys=None,
                                issuer_policy_scope=None, revoked_policy_refs=None,
@@ -194,6 +194,12 @@ def verify_collected_transfers(run, *, sources, registry, related_runs=(),
         return {"verdict": "ALERT", "findings": [
             finding("INVALID_NATIVE_TRANSFER_INPUTS", "ALERT")], "collection_results": {}}
     try:
+        if run.direct_observation:
+            if sources is not None or registry is not None:
+                raise ValueError("Direct observation cannot import external evidence")
+            registry = run
+        elif sources is None or registry is None or isinstance(registry, TransferRun):
+            raise ValueError("External observation requires sources and a trust registry")
         native = run.verification_inputs(related_runs=related_runs)
     except (ValueError, TypeError, KeyError) as exc:
         return {"verdict": "ALERT", "findings": [
@@ -221,7 +227,7 @@ def _verify_collected_transfers(plan, handoffs, *, sources, registry,
                                 instruction_registry=None, instruction_snapshots=None):
     """Internal verifier for resolved manifests and deterministic replay fixtures."""
     from .validation import _validators
-    from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+    from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS, TransferRun
     from .core import finding
 
     validators = _validators()
@@ -330,10 +336,13 @@ def _verify_collected_transfers(plan, handoffs, *, sources, registry,
     baseline = compare(False)
     if baseline["verdict"] == "ALERT":
         return dict(baseline, collection_results={})
-    collector = create_authenticated_transfer_collector(
-        sources, registry=registry, expected_context=expected_context,
-        max_bytes=max_bytes)
-    collection = collector.poll()
+    if isinstance(registry, TransferRun) and registry.direct_observation:
+        collection = {}
+    else:
+        collector = create_authenticated_transfer_collector(
+            sources, registry=registry, expected_context=expected_context,
+            max_bytes=max_bytes)
+        collection = collector.poll()
     result = compare(True)
     journey_findings = list(result.get("findings", []))
     if approvals is not None:
@@ -534,3 +543,4 @@ __all__ = [
     "compare_journey_validated", "compare_journey_complete_validated",
     "compare_handoff", "compare_journey", "digest_file",
 ]
+

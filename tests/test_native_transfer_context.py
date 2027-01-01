@@ -263,6 +263,81 @@ class NativeTransferContextTests(unittest.TestCase):
                     self.assertEqual(result["status"], "ALERT")
                     self.assertEqual(result["reason"], reason)
 
+    def test_direct_native_observation_without_signing_keys(self):
+        for reject, expected_code in ((None, "MATCHING_COLLECTED_TRANSFER_OBSERVATIONS"),
+                                      (True, "ARTIFACT_REJECTED")):
+            with self.subTest(reject=reject), tempfile.TemporaryDirectory() as directory:
+                run = TransferRun(steps=["A", "B"], participant_ids={"A": "S", "B": "R"},
+                                  direct_observation=True)
+                path = Path(directory) / "source.txt"
+                destination = Path(directory) / "destination.txt"
+                path.write_bytes(b"actual bytes")
+                wire = {}
+
+                def send(data, context, request):
+                    wire.update(data=data, transfer=context["transfer"],
+                                instructions=request["instructions"])
+                    destination.write_bytes(data)
+                    return True
+
+                sender = ObservedSender(send=send, sender_id="S",
+                    resolve=lambda request: dict(run=run, **request))
+                receiver = ObservedReceiver(receive=lambda context, message: message["data"],
+                    receiver_id="R", resolve=lambda message: dict(run=run,
+                        transfer=message["transfer"], instructions=message["instructions"],
+                        received_metadata={"file_path": destination}),
+                    reject=(lambda data, context, message: {"rejected": True, "reason": "not compliant"})
+                           if reject else None)
+                with patch("handoff_monitor.sender_adapter._crypto", side_effect=AssertionError), \
+                     patch("handoff_monitor.receiver_adapter._crypto", side_effect=AssertionError):
+                    outgoing = sender.send(dict(from_step="A", to_step="B", file_path=path,
+                                             artifact={"kind": "text"}, instructions=b"check X"))
+                    _, incoming = receiver.receive(wire)
+                aid = outgoing["dispatch"]["body"]["artifact_id"]
+                self.assertNotIn("signature", outgoing["dispatch"])
+                self.assertNotIn("signature", incoming)
+                # A caller can edit its returned copy, not the monitor's evidence.
+                outgoing["dispatch"]["body"]["code"] = "TRANSPORT_REJECTED"
+                registry = InstructionRegistry(run.run_id)
+                verified = verify_collected_transfers(run, instruction_registry=registry)
+                outcome = verified["transfer_result"]["artifacts"][aid]
+                self.assertEqual(outcome["code"], expected_code)
+                self.assertEqual(outcome["checks"]["dispatch"]["authentication_status"],
+                                 "VERIFIED_DIRECT_OBSERVATION")
+                self.assertEqual(outcome["checks"]["arrival"]["authentication_status"],
+                                 "VERIFIED_DIRECT_OBSERVATION")
+                self.assertEqual(outcome["instruction_integrity"]["reason"],
+                                 "instruction_content_matches")
+                self.assertEqual(registry.transfer_instructions[0]["authenticated_content"],
+                                 {"sent": b"check X", "received": b"check X"})
+                self.assertEqual(registry.active_for(artifact_id=aid), [])
+                if reject:
+                    self.assertEqual(outcome["reported_rejection_reason"], "not compliant")
+                self.assertEqual(verify_collected_transfers(run, sources={})["verdict"], "ALERT")
+                self.assertEqual(verify_collected_transfers(run, related_runs=[run])["verdict"], "ALERT")
+                # Exported unsigned evidence cannot be authenticated by the external registry.
+                external = ReceiverTrustRegistry(Path(directory) / "trust.sqlite")
+                expected = {k: incoming["body"][k] for k in TRANSFER_EVENT_CONTEXT_FIELDS}
+                expected["receiver_id"] = "R"
+                self.assertNotEqual(external.verify_transfer_event(
+                    incoming, stage="receiver_arrival", expected=expected)["status"],
+                    "VERIFIED_SIGNATURE")
+
+    def test_direct_observation_requires_bound_participants_and_no_key_fallback(self):
+        with self.assertRaises(ValueError):
+            TransferRun(steps=["A", "B"], direct_observation=True)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.txt"
+            path.write_bytes(b"actual bytes")
+            request = dict(from_step="A", to_step="B", file_path=path, artifact={"kind": "text"})
+            for direct in (False, True):
+                run = TransferRun(steps=["A", "B"], direct_observation=direct,
+                                  participant_ids={"A": "S", "B": "R"})
+                sender = ObservedSender(send=lambda *args: self.fail("unexpected dispatch"),
+                    sender_id="wrong" if direct else "S", resolve=lambda: dict(run=run, **request))
+                with self.assertRaises(ValueError):
+                    sender.send()
+
     def test_native_run_feeds_existing_verifier_without_manifest_files(self):
         run_a = TransferRun(steps=["A", "B"], participant_ids={"A": "S", "B": "R"})
         run_b = TransferRun(steps=["A", "B"], run_id=run_a.run_id,
@@ -337,6 +412,9 @@ class NativeTransferContextTests(unittest.TestCase):
             self.assertEqual(verified["transfer_result"]["artifacts"][aid][
                 "instruction_integrity"]["reason"], "instruction_content_matches")
             self.assertEqual(verified["transfer_result"]["artifacts"][aid]["status"], "VERIFIED")
+            checks = verified["transfer_result"]["artifacts"][aid]["checks"]
+            self.assertEqual(checks["dispatch"]["authentication_status"], "VERIFIED_SIGNATURE")
+            self.assertEqual(checks["arrival"]["authentication_status"], "VERIFIED_SIGNATURE")
 
             args = SimpleNamespace(native_binding="native_module:resolve",
                                    artifact_id=None, file=None)
@@ -436,3 +514,4 @@ class NativeTransferContextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

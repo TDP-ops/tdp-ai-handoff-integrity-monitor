@@ -17,8 +17,8 @@ from types import MappingProxyType
 from uuid import uuid4
 
 from .sender_adapter import observe_dispatch
-from .receiver_adapter import observe_arrival
-from .receiver_evidence import (_observe, instruction_commitment,
+from .receiver_adapter import observe_arrival, observe_rejection
+from .receiver_evidence import (IDENTIFIER, _observe, instruction_commitment,
                                 validate_instruction_commitment)
 from .validation import _validators
 
@@ -72,7 +72,8 @@ class TransferRun:
     """
 
     def __init__(self, *, steps, contracts=None, critical_rule_ids=(), run_id=None,
-                 plan_version=None, participant_ids=None, routes=None, **metadata):
+                 plan_version=None, participant_ids=None, routes=None,
+                 direct_observation=False, **metadata):
         steps = list(steps)
         run_id = _new_id("RUN") if run_id is None else run_id
         if contracts is None:
@@ -102,9 +103,60 @@ class TransferRun:
                     plan_version=_new_id("PLAN") if plan_version is None else plan_version)
         if not _validators()["run_plan"].is_valid(plan):
             raise ValueError("Invalid native workflow metadata")
+        if type(direct_observation) is not bool:
+            raise ValueError("Invalid observation trust configuration")
+        if direct_observation and (not isinstance(participant_ids, dict)
+                or set(participant_ids) != set(steps)
+                or any(not isinstance(value, str) or not IDENTIFIER.fullmatch(value)
+                       for value in participant_ids.values())):
+            raise ValueError("Direct observation requires verifier-owned participant bindings")
+        self._direct_observation = direct_observation
         self._plan = deepcopy(plan)
         self._participant_ids = deepcopy(participant_ids)
         self._instruction_observations = []
+
+    @property
+    def direct_observation(self):
+        """Opt-in by the trusted host for callbacks in the same monitor process.
+
+        No external report, transport metadata or participant can opt in.
+        Separate processes must use the authenticated evidence collector.
+        """
+        return self._direct_observation
+
+    def _capture_mode(self, step, identity):
+        if self.direct_observation:
+            participant = identity.get("sender_id", identity.get("receiver_id"))
+            if self._participant_ids.get(step) != participant:
+                raise ValueError("Direct observation participant binding mismatch")
+            if identity["key_id"] is not None or identity["private_key"] is not None:
+                raise ValueError("Direct observation and signed capture cannot be mixed")
+            return True
+        if identity["key_id"] is None or identity["private_key"] is None:
+            raise ValueError("Signed observation requires a signing key")
+        return False
+
+    def _read_direct_observation(self, stage, expected):
+        """Retrieve only evidence captured by this run, never imported reports."""
+        if not self.direct_observation:
+            return {"status": "UNKNOWN", "reason": "direct_observation_unavailable"}
+        direction = {"dispatch": "sent", "arrival": "received",
+                     "rejection": "received"}[stage]
+        field = "rejection" if stage == "rejection" else "evidence"
+        candidates = [r[field] for r in self._instruction_observations
+                      if field in r and r["direction"] == direction
+                      and all(r.get(k) == expected[k] for k in (
+                          "run_id", "handoff_id", "artifact_id", "attempt_number"))]
+        if not candidates:
+            return {"status": "UNKNOWN", "reason": stage + "_observation_missing"}
+        if any(report != candidates[0] for report in candidates):
+            return {"status": "ALERT", "reason": "conflicting_direct_observations"}
+        report = candidates[0]
+        body = report["body"]
+        if any(body.get(k) != value for k, value in expected.items()):
+            return {"status": "ALERT", "reason": "direct_observation_context_mismatch"}
+        return {"status": "VERIFIED_DIRECT_OBSERVATION", "code": body["code"],
+                stage: deepcopy(report)}
 
     @property
     def run_id(self):
@@ -116,10 +168,10 @@ class TransferRun:
 
     @property
     def instruction_observations(self):
-        """Local snapshots with signed commitments; verifier trust is separate."""
+        """Detached snapshots; verifier trust is established at capture."""
         return tuple(deepcopy(self._instruction_observations))
 
-    def _record_instructions(self, report, direction, snapshot, *, manifest, file_path=None):
+    def _record_instructions(self, report, direction, snapshot, *, manifest, file_path=None, rejection=None):
         body = report["body"]
         # Associate with the exact native transfer observed by the existing
         # capture, not merely the participant or artifact name.
@@ -134,6 +186,8 @@ class TransferRun:
         record["commitment"] = deepcopy(body["instructions"])
         record["evidence"] = deepcopy(report)
         record["manifest"] = deepcopy(manifest)
+        if rejection is not None:
+            record["rejection"] = deepcopy(rejection)
         if file_path is not None:
             record["file_path"] = os.fspath(file_path)
         self._instruction_observations.append(record)
@@ -182,12 +236,16 @@ class TransferRun:
         not the signed reports. The sender manifest comes from sender observation,
         never from a receiver's copy of the transfer packet.
         """
+        related_runs = tuple(related_runs)
+        if self.direct_observation and (related_runs or participant_ids is not None):
+            raise ValueError("Direct observations must use the same verifier-owned run")
         participants = self._participant_ids if participant_ids is None else participant_ids
         if not isinstance(participants, dict):
             raise ValueError("Native participant identity binding is required")
         grouped = {}
         for run in (self, *related_runs):
-            if not isinstance(run, TransferRun) or run._plan != self._plan:
+            if (not isinstance(run, TransferRun) or run._plan != self._plan
+                    or run.direct_observation != self.direct_observation):
                 raise ValueError("Native run metadata mismatch")
             for record in run._instruction_observations:
                 manifest = record["manifest"]
@@ -331,7 +389,7 @@ class TransferRun:
 class ObservedSender:
     """Bind the native sender once; capture the actual transfer and instructions."""
 
-    def __init__(self, *, send, sender_id, key_id, private_key, resolve):
+    def __init__(self, *, send, sender_id, resolve, key_id=None, private_key=None):
         if not callable(send) or not callable(resolve):
             raise TypeError("Send operation and native resolver must be callable")
         self._send = send
@@ -346,6 +404,7 @@ class ObservedSender:
             native.pop("instructions", _UNOBSERVED_INSTRUCTIONS))
         if not isinstance(run, TransferRun):
             raise TypeError("Native sender requires a TransferRun")
+        direct = run._capture_mode(native["from_step"], self._identity)
         plan, sent, artifact_id, file_path, context = run._prepare(**native)
 
         def dispatch(data, destination):
@@ -356,7 +415,7 @@ class ObservedSender:
         result = observe_dispatch(plan=plan, sent=sent, artifact_id=artifact_id,
                                   file_path=file_path, dispatch=dispatch,
                                   instructions=instruction_commitment(instructions),
-                                  **self._identity)
+                                  _direct=direct, **self._identity)
         run._record_instructions(result["dispatch"], "sent", instructions,
                                  manifest=sent, file_path=file_path)
         return result
@@ -365,10 +424,13 @@ class ObservedSender:
 class ObservedReceiver:
     """Bind the native receiver once; capture independently observed instructions."""
 
-    def __init__(self, *, receive, receiver_id, key_id, private_key, resolve):
+    def __init__(self, *, receive, receiver_id, resolve, key_id=None, private_key=None, reject=None):
         if not callable(receive) or not callable(resolve):
             raise TypeError("Receive operation and native resolver must be callable")
+        if reject is not None and not callable(reject):
+            raise TypeError("Reject operation must be callable")
         self._receive = receive
+        self._reject = reject
         self._resolve = resolve
         self._identity = dict(receiver_id=receiver_id, key_id=key_id,
                               private_key=private_key)
@@ -386,6 +448,7 @@ class ObservedReceiver:
             raise TypeError("Native receiver requires a TransferRun")
         plan = deepcopy(run._plan)
         sent, artifact_id = run._open(transfer)
+        direct = run._capture_mode(sent["to_step"], self._identity)
         context = _context(plan, sent, artifact_id, transfer=transfer)
         data = None
 
@@ -396,13 +459,19 @@ class ObservedReceiver:
             data = self._receive(context, *args, **kwargs)
             return data
 
-        report = observe_arrival(plan=plan, sent=sent, artifact_id=artifact_id,
-                                 receive=receive,
-                                 instructions=instruction_commitment(instructions),
-                                 **self._identity)
+        capture = dict(plan=plan, sent=sent, artifact_id=artifact_id,
+                       receive=receive, instructions=instruction_commitment(instructions),
+                       _direct=direct, **self._identity)
+        rejection = None
+        if self._reject is None:
+            report = observe_arrival(**capture)
+        else:
+            report, rejection = observe_rejection(
+                **capture, reject=lambda data: self._reject(data, context, *args, **kwargs))
         manifest = run._received_manifest(sent, report["body"], **receipt)
         run._record_instructions(report, "received", instructions,
-                                 manifest=manifest, file_path=receiver_file)
+                                 manifest=manifest, file_path=receiver_file,
+                                 rejection=rejection)
         return data, report
 
 
@@ -973,3 +1042,4 @@ def _validate_transfer_candidate(candidate, record, body, stage):
     source = candidate.get("source_id")
     if not isinstance(source, str) or not source.strip():
         raise ValueError("Missing collection source")
+

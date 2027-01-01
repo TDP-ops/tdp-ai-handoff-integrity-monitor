@@ -1,4 +1,4 @@
-"""Run-scoped signed instruction registry owned by the verifier."""
+"""Run-scoped authenticated instruction registry owned by the verifier."""
 from copy import deepcopy
 from threading import RLock
 
@@ -22,11 +22,12 @@ class InstructionRegistry:
 
     @property
     def transfer_instructions(self):
-        """Detached, run-scoped record of signed transfer instruction observations."""
+        """Detached, run-scoped record of authenticated transfer instruction observations."""
         with self._lock:
             return tuple(deepcopy(list(self._transfer_instructions.values())))
 
-    def _record_authenticated_transfer(self, *, plan, sent, artifact, dispatch, arrival, snapshots=None):
+    def _record_authenticated_transfer(self, *, plan, sent, artifact, dispatch, arrival, snapshots=None,
+                                       authentication="VERIFIED_SIGNATURE"):
         """Record only envelopes already authenticated by the existing custody check.
 
         Transfer instructions are observations, never policy grants. In particular,
@@ -83,6 +84,8 @@ class InstructionRegistry:
                           for side, report in reports.items()}
             integrity = _compare_instruction_commitments(
                 commitment["sent"], commitment["received"])
+            if authentication == "VERIFIED_DIRECT_OBSERVATION":
+                integrity["authentication_status"] = authentication
             integrity.update(context=deepcopy(context), contract_reference=deepcopy(reference),
                              commitments=deepcopy(commitment))
             if snapshots is not None:
@@ -632,3 +635,4 @@ class InstructionRegistry:
                 return {"status": "ALERT", "code": "CLOSED_REFERENCE_MISMATCH"}
             return {"status": "VERIFIED", "code": "CLOSED_BOUNDARY_REFERENCE_MATCH",
                     "grant_id": closure["grant_id"], "reference": reference}
+

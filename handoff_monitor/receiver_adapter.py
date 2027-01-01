@@ -77,7 +77,7 @@ ARRIVAL_DOMAIN = b"TDP-AI-HANDOFF-RECEIVER-ARRIVAL-V1\x00"
 
 
 def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
-                    private_key, receive, instructions=None):
+                    private_key, receive, instructions=None, _direct=False):
     """Observe immutable bytes returned by a trusted receiving adapter.
 
     The adapter receives the expected handoff and artifact identifiers.
@@ -109,12 +109,13 @@ def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
     artifacts = [a for a in sent["artifacts"] if a["artifact_id"] == artifact_id]
     if len(artifacts) != 1:
         raise ValueError("Sender artifact missing or duplicated")
-    for identity in (receiver_id, key_id):
+    for identity in ((receiver_id,) if _direct else (receiver_id, key_id)):
         if not isinstance(identity, str) or not IDENTIFIER.fullmatch(identity):
             raise ValueError("Invalid signing identity")
-    _, PrivateKey, _ = _crypto()
-    if not isinstance(private_key, PrivateKey):
-        raise TypeError("Receiver Ed25519 private key required")
+    if not _direct:
+        _, PrivateKey, _ = _crypto()
+        if not isinstance(private_key, PrivateKey):
+            raise TypeError("Receiver Ed25519 private key required")
     if not callable(receive):
         raise TypeError("Receive adapter must be callable")
     sha = size = None
@@ -155,6 +156,8 @@ def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
     }
     if instructions is not None:
         body["instructions"] = dict(instructions)
+    if _direct:
+        return {"body": body}
     payload = ARRIVAL_DOMAIN + json.dumps(
         body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
         allow_nan=False).encode("ascii")
@@ -167,7 +170,7 @@ REJECTION_DOMAIN = b"TDP-AI-HANDOFF-RECEIVER-REJECTION-V1\x00"
 
 
 def observe_rejection(*, plan, sent, artifact_id, receiver_id, key_id,
-                      private_key, receive, reject):
+                      private_key, receive, reject, instructions=None, _direct=False):
     """Observe arrival and a subsequent application rejection separately.
 
     The receiver-controlled reject callback receives the exact arrived bytes.
@@ -187,7 +190,8 @@ def observe_rejection(*, plan, sent, artifact_id, receiver_id, key_id,
 
     arrival = observe_arrival(
         plan=plan, sent=sent, artifact_id=artifact_id, receiver_id=receiver_id,
-        key_id=key_id, private_key=private_key, receive=capture)
+        key_id=key_id, private_key=private_key, receive=capture,
+        instructions=instructions, _direct=_direct)
     if arrival["body"]["code"] != "ARRIVAL_OBSERVED":
         return arrival, None
     try:
@@ -204,11 +208,14 @@ def observe_rejection(*, plan, sent, artifact_id, receiver_id, key_id,
     elif rejected is not True:
         return arrival, None
     body = dict(arrival["body"])
+    body.pop("instructions", None)
     body.update(version="tdp-receiver-rejection-v1",
                 rejection_id="REJ-" + secrets.token_hex(16),
                 stage="receiver_rejection", code="ARTIFACT_REJECTED")
     if reason is not None:
         body["reason"] = reason
+    if _direct:
+        return arrival, {"body": body}
     payload = REJECTION_DOMAIN + json.dumps(
         body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
         allow_nan=False).encode("ascii")
@@ -219,10 +226,16 @@ def observe_rejection(*, plan, sent, artifact_id, receiver_id, key_id,
 
 def read_collected_arrival(*, registry, expected):
     """Read authenticated arrival evidence without invoking the receiver."""
+    from .transport_adapter import TransferRun
+    if isinstance(registry, TransferRun) and registry.direct_observation:
+        return registry._read_direct_observation("arrival", expected)
     getter = getattr(registry, "get_pending_arrival", None)
     if not callable(getter):
         return {"status": "UNKNOWN", "reason": "arrival_registry_unavailable"}
-    return getter(expected=expected)
+    check = getter(expected=expected)
+    if isinstance(check, dict) and check.get("status") == "VERIFIED_DIRECT_OBSERVATION":
+        return {"status": "ALERT", "reason": "external_direct_observation_not_trusted"}
+    return check
 
 
 def _check_collected_arrival(*, plan, sent, artifact_id, receiver_id, registry):
@@ -256,7 +269,7 @@ def _check_collected_arrival(*, plan, sent, artifact_id, receiver_id, registry):
                     retry_of_handoff_id=sent.get("retry_of_handoff_id"),
                     receiver_id=receiver_id)
     check = read_collected_arrival(registry=registry, expected=expected)
-    if not isinstance(check, dict) or check.get("status") != "VERIFIED_SIGNATURE":
+    if not isinstance(check, dict) or check.get("status") not in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION"):
         return check
     report = check.get("arrival")
     body = report.get("body") if isinstance(report, dict) else None
@@ -267,7 +280,7 @@ def _check_collected_arrival(*, plan, sent, artifact_id, receiver_id, registry):
     sha, size = artifact.get("content_sha256"), artifact.get("size_bytes")
     if sha is None or size is None:
         return {**check, "status": "UNKNOWN", "reason": "expected_sender_measurement_missing",
-                "authentication_status": "VERIFIED_SIGNATURE"}
+                "authentication_status": check["status"]}
     if (not isinstance(sha, str) or not DIGEST.fullmatch(sha)
             or type(size) is not int or size < 0):
         return {**check, "status": "ALERT", "reason": "invalid_expected_sender_measurement"}
@@ -275,7 +288,7 @@ def _check_collected_arrival(*, plan, sent, artifact_id, receiver_id, registry):
         return {**check, "status": "UNKNOWN", "reason": "sender_measurement_size_unsupported"}
     if (body["content_sha256"], body["size_bytes"]) != (sha, size):
         return {**check, "status": "ALERT", "reason": "arrival_bytes_mismatch",
-                "authentication_status": "VERIFIED_SIGNATURE"}
+                "authentication_status": check["status"]}
     return {**check, "measurement_status": "MATCHES_EXPECTED"}
 
 
@@ -290,7 +303,7 @@ def classify_collected_arrival(check):
             else "INVALID_EVIDENCE")}
     if status == "UNKNOWN":
         return {**check, "arrival_status": "UNCONFIRMED"}
-    if status != "VERIFIED_SIGNATURE":
+    if status not in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION"):
         return {"status": "UNKNOWN", "reason": "unexpected_arrival_verification_status",
                 "arrival_status": "UNCONFIRMED"}
     code = check.get("code")
@@ -316,3 +329,4 @@ def verify_collected_arrival(*, plan, sent, artifact_id, receiver_id, registry):
     return classify_collected_arrival(_check_collected_arrival(
         plan=plan, sent=sent, artifact_id=artifact_id,
         receiver_id=receiver_id, registry=registry))
+

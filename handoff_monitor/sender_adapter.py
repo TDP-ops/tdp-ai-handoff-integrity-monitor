@@ -11,7 +11,7 @@ DOMAIN = b"TDP-AI-HANDOFF-SENDER-OBSERVATION-V1\x00"
 
 
 def observe_and_sign(*, plan, sent, artifact_id, file_path,
-                     sender_id, key_id, private_key):
+                     sender_id, key_id, private_key, _direct=False):
     """Sign measured sender bytes, not a claim of dispatch or delivery."""
     validators = _validators()
     if (not validators["run_plan"].is_valid(plan)
@@ -36,12 +36,13 @@ def observe_and_sign(*, plan, sent, artifact_id, file_path,
     observation = artifact["observation"]
     if observation.get("access") != "verified" or observation.get("source") == "receiver":
         raise ValueError("Invalid sender observation")
-    for identity in (sender_id, key_id):
+    for identity in ((sender_id,) if _direct else (sender_id, key_id)):
         if not isinstance(identity, str) or not IDENTIFIER.fullmatch(identity):
             raise ValueError("Invalid signing identity")
-    _, PrivateKey, _ = _crypto()
-    if not isinstance(private_key, PrivateKey):
-        raise TypeError("Sender Ed25519 private key required")
+    if not _direct:
+        _, PrivateKey, _ = _crypto()
+        if not isinstance(private_key, PrivateKey):
+            raise TypeError("Sender Ed25519 private key required")
     path = Path(file_path)
     if path.is_symlink() or not path.is_file():
         raise ValueError("Sender evidence path is not a regular file")
@@ -70,6 +71,8 @@ def observe_and_sign(*, plan, sent, artifact_id, file_path,
         "size_bytes": size,
         "stage": "sender_local_observation",
     }
+    if _direct:
+        return {"body": body}
     payload = DOMAIN + json.dumps(
         body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
         allow_nan=False).encode("ascii")
@@ -81,7 +84,7 @@ DISPATCH_DOMAIN = b"TDP-AI-HANDOFF-SENDER-DISPATCH-V1\x00"
 
 
 def observe_dispatch(*, plan, sent, artifact_id, file_path,
-                     sender_id, key_id, private_key, dispatch, instructions=None):
+                     sender_id, key_id, private_key, dispatch, instructions=None, _direct=False):
     """Observe a transport operation on the exact measured artifact bytes.
 
     The trusted transport adapter receives immutable bytes and the intended
@@ -98,7 +101,7 @@ def observe_dispatch(*, plan, sent, artifact_id, file_path,
         raise TypeError("Dispatch adapter must be callable")
     observation = observe_and_sign(
         plan=plan, sent=sent, artifact_id=artifact_id, file_path=file_path,
-        sender_id=sender_id, key_id=key_id, private_key=private_key)
+        sender_id=sender_id, key_id=key_id, private_key=private_key, _direct=_direct)
     source = observation["body"]
     # Read at most the previously measured size plus one byte. Never dispatch
     # bytes that differ from the signed source observation.
@@ -129,6 +132,8 @@ def observe_dispatch(*, plan, sent, artifact_id, file_path,
     )
     if instructions is not None:
         body["instructions"] = dict(instructions)
+    if _direct:
+        return {"observation": observation, "dispatch": {"body": body}}
     payload = DISPATCH_DOMAIN + json.dumps(
         body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
         allow_nan=False).encode("ascii")
@@ -144,10 +149,16 @@ def read_collected_dispatch(*, registry, expected):
     The expected context and measurements must be supplied independently by
     the verifier. Never create a sender observation from a dispatch report.
     """
+    from .transport_adapter import TransferRun
+    if isinstance(registry, TransferRun) and registry.direct_observation:
+        return registry._read_direct_observation("dispatch", expected)
     getter = getattr(registry, "get_pending_dispatch", None)
     if not callable(getter):
         return {"status": "UNKNOWN", "reason": "dispatch_registry_unavailable"}
-    return getter(expected=expected)
+    check = getter(expected=expected)
+    if isinstance(check, dict) and check.get("status") == "VERIFIED_DIRECT_OBSERVATION":
+        return {"status": "ALERT", "reason": "external_direct_observation_not_trusted"}
+    return check
 
 
 def verify_collected_dispatch(*, plan, sent, artifact_id, sender_id, registry):
@@ -204,7 +215,7 @@ def classify_collected_dispatch(check):
         return {**check, "dispatch_status": "INVALID_EVIDENCE"}
     if status == "UNKNOWN":
         return {**check, "dispatch_status": "UNCONFIRMED"}
-    if status != "VERIFIED_SIGNATURE":
+    if status not in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION"):
         return {"status": "UNKNOWN", "reason": "unexpected_dispatch_verification_status",
                 "dispatch_status": "UNCONFIRMED"}
     code = check.get("code")
@@ -220,3 +231,4 @@ def classify_collected_dispatch(check):
     return {**check, "status": verdict, "authentication_status": status,
             "dispatch_status": dispatch_status, "reason": code,
             "scope": "authenticated_sender_dispatch_only"}
+
