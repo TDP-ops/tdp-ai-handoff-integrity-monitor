@@ -355,7 +355,8 @@ class ReceiverTrustRegistry:
 
     def verify_transfer_event(self, report, *, stage, expected, source_policy=None, record_event=True, allow_identical_duplicate=False, retain_pending=False):
         """Authenticate and atomically record a contextual transfer observation."""
-        from .receiver_evidence import IDENTIFIER, DIGEST, MAX_BYTES, _crypto
+        from .receiver_evidence import (IDENTIFIER, DIGEST, MAX_BYTES, _crypto,
+                                        validate_instruction_commitment)
         from .sender_adapter import DOMAIN, DISPATCH_DOMAIN
         from .receiver_adapter import ARRIVAL_DOMAIN, REJECTION_DOMAIN
 
@@ -403,6 +404,10 @@ class ReceiverTrustRegistry:
                 fields.add("reason")
                 if not isinstance(body["reason"], str) or not body["reason"].strip():
                     raise ValueError("Invalid rejection reason")
+            if (stage in ("sender_dispatch", "receiver_arrival")
+                    and isinstance(body, dict) and "instructions" in body):
+                validate_instruction_commitment(body["instructions"])
+                fields.add("instructions")
             if not isinstance(body, dict) or set(body) != fields:
                 raise ValueError("Invalid fields")
             if body["stage"] != stage or body["version"] != version:
@@ -410,7 +415,7 @@ class ReceiverTrustRegistry:
             if codes and body["code"] not in codes:
                 raise ValueError("Invalid outcome")
             for name in fields - {"version", "stage", "code", "attempt_number",
-                                  "retry_of_handoff_id", "content_sha256", "size_bytes", "reason"}:
+                                  "retry_of_handoff_id", "content_sha256", "size_bytes", "reason", "instructions"}:
                 if not isinstance(body[name], str) or not IDENTIFIER.fullmatch(body[name]):
                     raise ValueError("Invalid identifier")
             retry = body["retry_of_handoff_id"]
@@ -543,6 +548,33 @@ class ReceiverTrustRegistry:
         except (sqlite3.DatabaseError, OSError, RuntimeError, ValueError, TypeError):
             return {"status": "UNKNOWN", "reason": "registry_or_crypto_unavailable"}
 
+
+    def compare_instruction_evidence(self, dispatch, arrival, *, expected_sender,
+                                     expected_receiver):
+        """Verify both existing envelopes against independent transfer expectations."""
+        from .receiver_evidence import _compare_instruction_commitments
+        from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+
+        if (not isinstance(expected_sender, dict)
+                or not isinstance(expected_receiver, dict)
+                or any(k not in expected_sender or k not in expected_receiver
+                       for k in TRANSFER_EVENT_CONTEXT_FIELDS)):
+            return {"status": "UNKNOWN", "reason": "expected_context_unavailable"}
+        if any(expected_sender[k] != expected_receiver[k]
+               for k in TRANSFER_EVENT_CONTEXT_FIELDS):
+            return {"status": "ALERT", "reason": "instruction_transfer_context_mismatch"}
+        for report, stage, expected in (
+                (dispatch, "sender_dispatch", expected_sender),
+                (arrival, "receiver_arrival", expected_receiver)):
+            if report is None:
+                return {"status": "UNKNOWN", "reason": "instruction_evidence_missing"}
+            check = self.verify_transfer_event(
+                report, stage=stage, expected=expected, record_event=False)
+            if check["status"] != "VERIFIED_SIGNATURE":
+                return {"status": check["status"], "reason": check["reason"],
+                        "stage": stage}
+        return _compare_instruction_commitments(
+            dispatch["body"].get("instructions"), arrival["body"].get("instructions"))
 
     def enroll_transfer_source(self, *, source_id, location, stage,
                                participant_id, key_id):
@@ -771,9 +803,14 @@ class ReceiverTrustRegistry:
                         arrival["content_sha256"], arrival["size_bytes"]):
                     return {"status": "ALERT", "reason": "transfer_bytes_mismatch",
                             "evidence": evidence, "checks": checks}
-            return {"status": "UNKNOWN" if missing else "PAIR_AVAILABLE",
-                    "reason": "pending_evidence_incomplete" if missing else "pending_pair_available",
-                    "missing": missing, "evidence": evidence, "checks": checks}
+            result = {"status": "UNKNOWN" if missing else "PAIR_AVAILABLE",
+                      "reason": "pending_evidence_incomplete" if missing else "pending_pair_available",
+                      "missing": missing, "evidence": evidence, "checks": checks}
+            if not missing and ("instructions" in dispatch or "instructions" in arrival):
+                from .receiver_evidence import _compare_instruction_commitments
+                result["instruction_integrity"] = _compare_instruction_commitments(
+                    dispatch.get("instructions"), arrival.get("instructions"))
+            return result
         except (sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError):
             return {"status": "UNKNOWN", "reason": "pending_registry_unavailable"}
 

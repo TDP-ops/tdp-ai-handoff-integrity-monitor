@@ -1,12 +1,18 @@
 """Native workflow context: observe the real bytes without a manual plan file."""
 import json
+import hashlib
+from copy import deepcopy
 import tempfile
 import unittest
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from handoff_monitor.transport_adapter import ObservedSender, ObservedReceiver, TransferRun
+from handoff_monitor.transport_adapter import (ObservedSender, ObservedReceiver, TransferRun,
+    TRANSFER_EVENT_CONTEXT_FIELDS, normalize_dispatch_event)
+from handoff_monitor.receiver_registry import ReceiverTrustRegistry
+from handoff_monitor.receiver_evidence import instruction_commitment
+from cryptography.hazmat.primitives import serialization
 
 
 def contract(source, destination):
@@ -80,6 +86,8 @@ class NativeTransferContextTests(unittest.TestCase):
                             plan_version=run_a.plan_version)
         run_d = TransferRun(**workflow, run_id=run_a.run_id,
                             plan_version=run_a.plan_version)
+        sender_key = Ed25519PrivateKey.generate()
+        receiver_key = Ed25519PrivateKey.generate()
         wire = {}
         original = {"messages": ["  instruction\n", "é"], "raw": b"\x00\xff"}
         expected = {"messages": ["  instruction\n", "é"], "raw": b"\x00\xff"}
@@ -101,7 +109,7 @@ class NativeTransferContextTests(unittest.TestCase):
             def sender(run):
                 return ObservedSender(
                     send=dispatch, sender_id="S", key_id="KS",
-                    private_key=Ed25519PrivateKey.generate(),
+                    private_key=sender_key,
                     resolve=lambda request: dict(run=run, **request))
 
             def receiver(run):
@@ -113,7 +121,7 @@ class NativeTransferContextTests(unittest.TestCase):
                 return ObservedReceiver(
                     receive=lambda context, message: message["data"],
                     receiver_id="R", key_id="KR",
-                    private_key=Ed25519PrivateKey.generate(), resolve=resolve)
+                    private_key=receiver_key, resolve=resolve)
 
             request = {"from_step": "A", "to_step": "B",
                        "artifact": {"kind": "other"}, "file_path": path,
@@ -129,6 +137,46 @@ class NativeTransferContextTests(unittest.TestCase):
             self.assertEqual(destination["direction"], "received")
             self.assertEqual(source["evidence_id"], first["dispatch_id"])
             self.assertEqual(destination["evidence_id"], arrival["body"]["arrival_id"])
+            self.assertEqual(source["commitment"], instruction_commitment(
+                {"status": "OBSERVED", "content": expected}))
+            self.assertEqual(first["instructions"], source["commitment"])
+            self.assertEqual(arrival["body"]["instructions"], destination["commitment"])
+            registry = ReceiverTrustRegistry(Path(directory) / "trust.sqlite")
+            sender_public = sender_key.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+            receiver_public = receiver_key.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+            registry.enroll_sender_key(sender_id="S", key_id="KS",
+                public_key=sender_public,
+                independently_expected_sha256=hashlib.sha256(sender_public).hexdigest())
+            registry.enroll_key(receiver_id="R", key_id="KR", public_key=receiver_public)
+
+            def compare(sent_record, received_record):
+                dispatch_report = sent_record["evidence"]
+                arrival_report = received_record["evidence"]
+                context = {key: sent_record[key] for key in TRANSFER_EVENT_CONTEXT_FIELDS}
+                expected_sender = dict(context, sender_id="S",
+                    content_sha256=dispatch_report["body"]["content_sha256"],
+                    size_bytes=dispatch_report["body"]["size_bytes"])
+                expected_receiver = dict(context, receiver_id="R")
+                return registry.compare_instruction_evidence(
+                    dispatch_report, arrival_report, expected_sender=expected_sender,
+                    expected_receiver=expected_receiver)
+
+            self.assertEqual(compare(source, destination)["reason"],
+                             "instruction_content_mismatch")
+            tampered = deepcopy(destination)
+            tampered["evidence"]["body"]["instructions"]["sha256"] = "0" * 64
+            self.assertEqual(compare(source, tampered)["reason"], "invalid_signature")
+            malformed = deepcopy(destination)
+            malformed["evidence"]["body"]["instructions"]["sha256"] = "bad"
+            self.assertEqual(compare(source, malformed)["reason"], "malformed_transfer_event")
+            normalized = normalize_dispatch_event({
+                "stage": "sender_dispatch", "code": first["code"],
+                "source_id": "source", "source_generation": 0,
+                "record_index": 0, "record": source["evidence"]})
+            self.assertEqual(normalized["original_record"]["body"]["instructions"],
+                             source["commitment"])
             for key in ("run_id", "handoff_id", "artifact_id", "sent_event_id"):
                 self.assertEqual(source[key], destination[key])
             source["content"]["messages"].clear()
@@ -141,6 +189,9 @@ class NativeTransferContextTests(unittest.TestCase):
             self.assertEqual(run_b.instruction_observations[1]["content"], b"")
             self.assertEqual(run_c.instruction_observations[0]["content"], b"")
             self.assertEqual(run_c.instruction_observations[0]["status"], "OBSERVED")
+            self.assertEqual(compare(run_b.instruction_observations[1],
+                                     run_c.instruction_observations[0])["reason"],
+                             "instruction_content_matches")
             self.assertNotEqual(source["handoff_id"], second["handoff_id"])
             self.assertEqual(source["artifact_id"], second["artifact_id"])
 
@@ -150,10 +201,15 @@ class NativeTransferContextTests(unittest.TestCase):
             receiver(run_d).receive(wire["D"])
             self.assertEqual(run_a.instruction_observations[1]["status"], "NOT_OBSERVED")
             self.assertEqual(run_d.instruction_observations[0]["status"], "NOT_OBSERVED")
+            self.assertEqual(compare(run_a.instruction_observations[1],
+                                     run_d.instruction_observations[0])["status"], "UNKNOWN")
             sender(run_a).send(dict(missing, instructions=None))
             receiver(run_d).receive(wire["D"])
             self.assertEqual(run_a.instruction_observations[2]["status"], "ABSENT")
             self.assertEqual(run_d.instruction_observations[1]["status"], "ABSENT")
+            self.assertEqual(compare(run_a.instruction_observations[2],
+                                     run_d.instruction_observations[1])["reason"],
+                             "instructions_absent_on_both_sides")
 
     def test_does_not_invent_contract(self):
         run = TransferRun(steps=["A", "B"], contracts=[], critical_rule_ids=[])

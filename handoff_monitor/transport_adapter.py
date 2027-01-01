@@ -18,7 +18,8 @@ from uuid import uuid4
 
 from .sender_adapter import observe_dispatch
 from .receiver_adapter import observe_arrival
-from .receiver_evidence import _observe
+from .receiver_evidence import (_observe, instruction_commitment,
+                                validate_instruction_commitment)
 from .validation import _validators
 
 
@@ -91,10 +92,11 @@ class TransferRun:
 
     @property
     def instruction_observations(self):
-        """Local, detached snapshots; not yet authenticated instruction evidence."""
+        """Local snapshots with signed commitments; verifier trust is separate."""
         return tuple(deepcopy(self._instruction_observations))
 
-    def _record_instructions(self, body, direction, snapshot):
+    def _record_instructions(self, report, direction, snapshot):
+        body = report["body"]
         # Associate with the exact native transfer observed by the existing
         # capture, not merely the participant or artifact name.
         record = {key: body[key] for key in (
@@ -105,6 +107,8 @@ class TransferRun:
                       evidence_id=body["dispatch_id" if direction == "sent"
                                        else "arrival_id"])
         record.update(snapshot)
+        record["commitment"] = deepcopy(body["instructions"])
+        record["evidence"] = deepcopy(report)
         self._instruction_observations.append(record)
 
     def _prepare(self, *, from_step, to_step, artifact, file_path,
@@ -235,9 +239,10 @@ class ObservedSender:
 
         result = observe_dispatch(plan=plan, sent=sent, artifact_id=artifact_id,
                                   file_path=file_path, dispatch=dispatch,
-                                  **self._identity)
+                                  **({"instructions": instruction_commitment(instructions)}
+                                     if run is not None else {}), **self._identity)
         if run is not None:
-            run._record_instructions(result["dispatch"]["body"], "sent", instructions)
+            run._record_instructions(result["dispatch"], "sent", instructions)
         return result
 
 
@@ -293,9 +298,11 @@ class ObservedReceiver:
             return data
 
         report = observe_arrival(plan=plan, sent=sent, artifact_id=artifact_id,
-                                 receive=receive, **self._identity)
+                                 receive=receive,
+                                 **({"instructions": instruction_commitment(instructions)}
+                                    if run is not None else {}), **self._identity)
         if run is not None:
-            run._record_instructions(report["body"], "received", instructions)
+            run._record_instructions(report, "received", instructions)
         return data, report
 
 
@@ -828,12 +835,15 @@ def _validate_transfer_candidate(candidate, record, body, stage):
         fields = set(fields) | {"reason"}
         if not isinstance(body["reason"], str) or not body["reason"].strip():
             raise ValueError("Invalid rejection reason")
+    if stage in ("sender_dispatch", "receiver_arrival") and "instructions" in body:
+        validate_instruction_commitment(body["instructions"])
+        fields = set(fields) | {"instructions"}
     if set(body) != fields or body["version"] != versions[stage]:
         raise ValueError("Invalid native transfer fields or version")
     if body["code"] not in codes[stage]:
         raise ValueError("Invalid transfer outcome")
     excluded = {"version", "stage", "code", "attempt_number",
-                "retry_of_handoff_id", "content_sha256", "size_bytes", "reason"}
+                "retry_of_handoff_id", "content_sha256", "size_bytes", "reason", "instructions"}
     for field in fields - excluded:
         if not isinstance(body[field], str) or not IDENTIFIER.fullmatch(body[field]):
             raise ValueError("Invalid transfer identifier: " + field)

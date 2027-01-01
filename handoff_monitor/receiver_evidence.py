@@ -9,6 +9,7 @@ NOT by itself prove the real-world identity of a receiver or remote delivery.
 import base64
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 
@@ -23,6 +24,86 @@ FIELDS = frozenset((
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}\Z", re.ASCII)
 DIGEST = re.compile(r"[0-9a-f]{64}\Z", re.ASCII)
 MAX_BYTES = 32 * 1024 * 1024
+
+
+INSTRUCTION_ENCODING = "native-value-v1"
+
+
+def _instruction_value(value):
+    """Lossless typed encoding of supported native values, including order."""
+    kind = type(value)
+    if value is None:
+        return ["null"]
+    if kind is bytes:
+        return ["bytes", base64.b64encode(value).decode("ascii")]
+    if kind is str:
+        return ["text", value]
+    if kind is bool:
+        return ["boolean", value]
+    if kind is int:
+        return ["integer", str(value)]
+    if kind is float and math.isfinite(value):
+        return ["float", value.hex()]
+    if kind in (list, tuple):
+        return [kind.__name__, [_instruction_value(item) for item in value]]
+    if kind is dict:
+        return ["mapping", [[_instruction_value(key), _instruction_value(item)]
+                            for key, item in value.items()]]
+    raise ValueError("Unsupported native instruction representation")
+
+
+def instruction_commitment(snapshot):
+    """Hash original native content, not a rewritten instruction or policy."""
+    status = snapshot["status"]
+    digest = None
+    if status == "OBSERVED":
+        try:
+            encoded = json.dumps(_instruction_value(snapshot["content"]),
+                                 ensure_ascii=True, separators=(",", ":"),
+                                 allow_nan=False).encode("ascii")
+            digest = hashlib.sha256(
+                b"TDP-AI-HANDOFF-INSTRUCTIONS-V1\x00" + encoded).hexdigest()
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            status = "UNSUPPORTED"
+    commitment = {"encoding": INSTRUCTION_ENCODING, "status": status,
+                  "sha256": digest}
+    validate_instruction_commitment(commitment)
+    return commitment
+
+
+def validate_instruction_commitment(value):
+    """Validate the optional instruction fields inside a signed transfer body."""
+    if (not isinstance(value, dict)
+            or set(value) != {"encoding", "status", "sha256"}
+            or value["encoding"] != INSTRUCTION_ENCODING
+            or value["status"] not in ("OBSERVED", "ABSENT", "NOT_OBSERVED", "UNSUPPORTED")):
+        raise ValueError("Invalid instruction commitment")
+    digest = value["sha256"]
+    if value["status"] == "OBSERVED":
+        if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+            raise ValueError("Invalid instruction fingerprint")
+    elif digest is not None:
+        raise ValueError("Unexpected instruction fingerprint")
+
+
+def _compare_instruction_commitments(sent, received):
+    """Compare only commitments from independently authenticated reports."""
+    scope = {"scope": "authenticated_instruction_content_only"}
+    if sent is None or received is None:
+        return {**scope, "status": "UNKNOWN", "reason": "instruction_evidence_missing"}
+    validate_instruction_commitment(sent)
+    validate_instruction_commitment(received)
+    if any(v["status"] in ("NOT_OBSERVED", "UNSUPPORTED") for v in (sent, received)):
+        return {**scope, "status": "UNKNOWN", "reason": "instruction_content_unavailable"}
+    if sent["status"] == received["status"] == "ABSENT":
+        return {**scope, "status": "VERIFIED", "reason": "instructions_absent_on_both_sides"}
+    if sent["status"] == "ABSENT":
+        return {**scope, "status": "ALERT", "reason": "unexpected_received_instructions"}
+    if received["status"] == "ABSENT":
+        return {**scope, "status": "ALERT", "reason": "received_instructions_missing"}
+    if sent["sha256"] != received["sha256"]:
+        return {**scope, "status": "ALERT", "reason": "instruction_content_mismatch"}
+    return {**scope, "status": "VERIFIED", "reason": "instruction_content_matches"}
 
 
 def _crypto():

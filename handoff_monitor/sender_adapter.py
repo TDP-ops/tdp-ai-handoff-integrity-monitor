@@ -4,7 +4,7 @@ import json
 import secrets
 from pathlib import Path
 
-from .receiver_evidence import IDENTIFIER, _crypto, _observe
+from .receiver_evidence import IDENTIFIER, _crypto, _observe, validate_instruction_commitment
 from .validation import _validators
 
 DOMAIN = b"TDP-AI-HANDOFF-SENDER-OBSERVATION-V1\x00"
@@ -81,7 +81,7 @@ DISPATCH_DOMAIN = b"TDP-AI-HANDOFF-SENDER-DISPATCH-V1\x00"
 
 
 def observe_dispatch(*, plan, sent, artifact_id, file_path,
-                     sender_id, key_id, private_key, dispatch):
+                     sender_id, key_id, private_key, dispatch, instructions=None):
     """Observe a transport operation on the exact measured artifact bytes.
 
     The trusted transport adapter receives immutable bytes and the intended
@@ -91,6 +91,9 @@ def observe_dispatch(*, plan, sent, artifact_id, file_path,
     """
     import hashlib
 
+    if instructions is not None:
+        validate_instruction_commitment(instructions)
+        instructions = dict(instructions)
     if not callable(dispatch):
         raise TypeError("Dispatch adapter must be callable")
     observation = observe_and_sign(
@@ -124,6 +127,8 @@ def observe_dispatch(*, plan, sent, artifact_id, file_path,
         dispatch_id="DSP-" + secrets.token_hex(16),
         code=code,
     )
+    if instructions is not None:
+        body["instructions"] = dict(instructions)
     payload = DISPATCH_DOMAIN + json.dumps(
         body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
         allow_nan=False).encode("ascii")

@@ -77,7 +77,7 @@ ARRIVAL_DOMAIN = b"TDP-AI-HANDOFF-RECEIVER-ARRIVAL-V1\x00"
 
 
 def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
-                    private_key, receive):
+                    private_key, receive, instructions=None):
     """Observe immutable bytes returned by a trusted receiving adapter.
 
     The adapter receives the expected handoff and artifact identifiers.
@@ -85,7 +85,11 @@ def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
     and None an indeterminate result. Exceptions do not establish absence.
     """
     from .validation import _validators
+    from .receiver_evidence import validate_instruction_commitment
 
+    if instructions is not None:
+        validate_instruction_commitment(instructions)
+        instructions = dict(instructions)
     validators = _validators()
     if (not validators["run_plan"].is_valid(plan)
             or not validators["event"].is_valid(sent)):
@@ -149,6 +153,8 @@ def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,
         "stage": "receiver_arrival",
         "code": code,
     }
+    if instructions is not None:
+        body["instructions"] = dict(instructions)
     payload = ARRIVAL_DOMAIN + json.dumps(
         body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
         allow_nan=False).encode("ascii")
