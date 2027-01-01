@@ -213,6 +213,16 @@ def compare_journey_complete_validated(
             return result
         if result["verdict"] != "ALERT":
             transfers = {}
+            from .instruction_registry import InstructionRegistry
+            # Share one capture registry across every edge in this run. The
+            # existing grant/closure registry remains independently governed.
+            capture_registry = instruction_registry
+            if capture_registry is None:
+                try:
+                    capture_registry = InstructionRegistry(plan["run_id"])
+                except ValueError:
+                    # Legacy manifest identifiers may not be signing identities.
+                    capture_registry = None
             for index, hop in enumerate(handoffs):
                 sent = hop["sent"]
                 hid = sent["handoff_id"]
@@ -222,7 +232,7 @@ def compare_journey_complete_validated(
                                           transfer_evidence_by_handoff.get(hid, {})),
                     expected_sender_id=sender_ids_by_handoff.get(hid),
                     expected_receiver_id=receiver_ids_by_handoff.get(hid),
-                    collected=collected_transfer)
+                    collected=collected_transfer, instruction_registry=capture_registry)
                 transfers[hid] = transfer
                 enhanced[index] = merge_transfer_result(
                     enhanced[index], transfer, received=hop['received'],
@@ -337,6 +347,34 @@ def compare_journey_complete_validated(
                     result["verdict"] = "PASS"
                     result["custody_status"] = "VERIFIED_COLLECTED_OBSERVATIONS"
                     result["scope"] = "authenticated_collected_journey_observations"
+            # Keep instruction integrity distinct from X custody and its
+            # transformation authorization. New instructions at a later edge
+            # may be legitimate: compare each edge, not unrelated instructions.
+            instruction_edges = {
+                hid: {aid: item["instruction_integrity"]
+                      for aid, item in edge["artifacts"].items()
+                      if item.get("instruction_integrity") is not None}
+                for hid, edge in transfers.items()}
+            instruction_edges = {hid: items for hid, items in instruction_edges.items() if items}
+            if instruction_edges:
+                result["instruction_edge_results"] = instruction_edges
+                instruction_statuses = [entry["status"] for items in instruction_edges.values()
+                                        for entry in items.values()]
+                result["instruction_journey_status"] = (
+                    "ALERT" if "ALERT" in instruction_statuses else
+                    "UNKNOWN" if "UNKNOWN" in instruction_statuses else "VERIFIED")
+                for hid, items in instruction_edges.items():
+                    for aid, entry in items.items():
+                        if entry["status"] in ("ALERT", "UNKNOWN"):
+                            issue = finding(entry["reason"].upper(), entry["status"], aid,
+                                            "Authenticated transfer instruction content")
+                            issue["handoff_id"] = hid
+                            result["findings"].append(issue)
+                if result["instruction_journey_status"] == "ALERT":
+                    result["verdict"] = "ALERT"
+                elif (result["instruction_journey_status"] == "UNKNOWN"
+                      and result["verdict"] not in ("ALERT", "ERROR")):
+                    result["verdict"] = "UNKNOWN"
         else:
             result["transfer_journey_status"] = "NOT_EVALUATED_JOURNEY_ALERT"
     # Signed receiver observations are a separate, explicit opt-in. The

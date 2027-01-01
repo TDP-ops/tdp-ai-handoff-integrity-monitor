@@ -359,6 +359,18 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
         if verdict == "ALERT" or local["verdict"] != "ALERT":
             merged["verdict"] = verdict
     for artifact_id, outcome in transfer.get("artifacts", {}).items():
+        instructions = outcome.get("instruction_integrity")
+        if instructions is not None:
+            instruction_status = instructions["status"]
+            merged.setdefault("instruction_results", {})[artifact_id] = instructions
+            verdict = {"VERIFIED": "PASS", "ALERT": "ALERT", "UNKNOWN": "UNKNOWN"}[
+                instruction_status]
+            issue = finding(instructions["reason"].upper(), verdict, artifact_id,
+                            explanation="Authenticated transfer instruction content")
+            merged["findings"].append(issue)
+            if verdict == "ALERT" or (verdict == "UNKNOWN"
+                                       and merged["verdict"] not in ("ALERT", "ERROR")):
+                merged["verdict"] = verdict
         if outcome.get("scope") != "collected_dispatch_and_arrival":
             continue
         status = outcome["status"]

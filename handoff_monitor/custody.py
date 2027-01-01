@@ -248,7 +248,8 @@ def compare_handoff_with_custody(
 
 
 def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
-                              expected_sender_id, expected_receiver_id, collected=False):
+                              expected_sender_id, expected_receiver_id, collected=False,
+                              instruction_registry=None):
     """Correlate independently pinned sender and receiver observations.
 
     This scoped result does not replace the core integrity or policy verdict.
@@ -285,6 +286,22 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
     required = set(contracts[0]["required_artifact_ids"])
     required.update(a["artifact_id"] for a in sent["artifacts"] if a["required"])
     results = {}
+    from .instruction_registry import InstructionRegistry
+
+    def track_instructions(artifact, outcome, dispatch, arrival):
+        nonlocal instruction_registry
+        if not any(report is not None and "instructions" in report["body"]
+                   for report in (dispatch, arrival)):
+            return
+        if instruction_registry is None:
+            instruction_registry = InstructionRegistry(plan["run_id"])
+        if not isinstance(instruction_registry, InstructionRegistry):
+            outcome["instruction_integrity"] = {
+                "status": "ALERT", "reason": "instruction_registry_invalid"}
+            return
+        outcome["instruction_integrity"] = instruction_registry._record_authenticated_transfer(
+            plan=plan, sent=sent, artifact=artifact, dispatch=dispatch, arrival=arrival)
+
     for aid in sorted(required | (set(inventory) if collected else set(evidence_by_artifact))):
         artifact = inventory.get(aid)
         bundle = evidence_by_artifact.get(aid)
@@ -297,6 +314,11 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
                 expected_sender_id=expected_sender_id,
                 expected_receiver_id=expected_receiver_id)
             results[aid] = correlate_collected_transfer_checks(checks)
+            track_instructions(artifact, results[aid],
+                checks["dispatch"].get("dispatch") if checks["dispatch"].get(
+                    "authentication_status") == "VERIFIED_SIGNATURE" else None,
+                checks["arrival"].get("arrival") if checks["arrival"].get(
+                    "authentication_status") == "VERIFIED_SIGNATURE" else None)
             continue
         if bundle is None:
             results[aid] = result("UNKNOWN", "TRANSFER_EVIDENCE_MISSING")
@@ -356,6 +378,9 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
             else:
                 status, code = "UNKNOWN", "TRANSFER_EVIDENCE_INCOMPLETE"
         results[aid] = {"status": status, "code": code, "checks": checks}
+        track_instructions(artifact, results[aid],
+            bundle.get("dispatch") if checks["dispatch"]["status"] == "VERIFIED_SIGNATURE" else None,
+            bundle.get("arrival") if checks["arrival"]["status"] == "VERIFIED_SIGNATURE" else None)
     if any(r["status"] == "ALERT" for r in results.values()):
         return result("ALERT", "TRANSFER_ALERT", results)
     if results and all(r["status"] == "VERIFIED" for r in results.values()):

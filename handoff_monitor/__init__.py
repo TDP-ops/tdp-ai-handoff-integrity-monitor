@@ -18,7 +18,8 @@ def compare_handoff_complete_validated(plan, sent, received, *,
                                        sender_files=None, receiver_files=None,
                                        formula_change_policies=None, transfer_evidence=None,
                                        transfer_registry=None, expected_sender_id=None,
-                                       expected_receiver_id=None, collected_transfer=False, **kwargs):
+                                       expected_receiver_id=None, collected_transfer=False,
+                                       instruction_registry=None, **kwargs):
     """Recommended schema-first single-hop API with local format evidence.
 
     Performs existing strict validation, then scoped local format, PDF,
@@ -41,7 +42,7 @@ def compare_handoff_complete_validated(plan, sent, received, *,
     transfer = compare_transfer_evidence(
         plan, sent, registry=transfer_registry, evidence_by_artifact=transfer_evidence,
         expected_sender_id=expected_sender_id, expected_receiver_id=expected_receiver_id,
-        collected=collected_transfer)
+        collected=collected_transfer, instruction_registry=instruction_registry)
     return merge_transfer_result(local, transfer, received=received,
                                  sender_files=sender_files)
 
@@ -267,7 +268,8 @@ def verify_collected_transfers(plan, handoffs, *, sources, registry,
                 receiver_files=supplied.get("receiver_files"),
                 transfer_registry=registry, expected_sender_id=sender_ids_by_handoff[hid],
                 expected_receiver_id=receiver_ids_by_handoff[hid],
-                collected_transfer=collected)
+                collected_transfer=collected,
+                instruction_registry=instruction_registry if collected else None)
         return compare_journey_complete_validated(
             plan, handoffs, file_evidence=evidence, transfer_registry=registry,
             sender_ids_by_handoff=sender_ids_by_handoff,

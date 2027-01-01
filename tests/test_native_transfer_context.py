@@ -12,6 +12,9 @@ from handoff_monitor.transport_adapter import (ObservedSender, ObservedReceiver,
     TRANSFER_EVENT_CONTEXT_FIELDS, normalize_dispatch_event)
 from handoff_monitor.receiver_registry import ReceiverTrustRegistry
 from handoff_monitor.receiver_evidence import instruction_commitment
+from handoff_monitor.instruction_registry import InstructionRegistry
+from handoff_monitor.custody import compare_transfer_evidence
+from handoff_monitor.core import merge_transfer_result
 from cryptography.hazmat.primitives import serialization
 
 
@@ -126,7 +129,8 @@ class NativeTransferContextTests(unittest.TestCase):
             request = {"from_step": "A", "to_step": "B",
                        "artifact": {"kind": "other"}, "file_path": path,
                        "instructions": original}
-            first = sender(run_a).send(request)["dispatch"]["body"]
+            first_result = sender(run_a).send(request)
+            first = first_result["dispatch"]["body"]
             _, arrival = receiver(run_b).receive(wire["B"])
             original["messages"].append("later mutation")
             source = run_a.instruction_observations[0]
@@ -182,9 +186,10 @@ class NativeTransferContextTests(unittest.TestCase):
             source["content"]["messages"].clear()
             self.assertEqual(run_a.instruction_observations[0]["content"], expected)
 
-            second = sender(run_b).send(dict(request, from_step="B", to_step="C",
+            second_result = sender(run_b).send(dict(request, from_step="B", to_step="C",
                                              prior_transfer=wire["B"]["transfer"],
-                                             instructions=b""))["dispatch"]["body"]
+                                             instructions=b""))
+            second = second_result["dispatch"]["body"]
             receiver(run_c).receive(wire["C"])
             self.assertEqual(run_b.instruction_observations[1]["content"], b"")
             self.assertEqual(run_c.instruction_observations[0]["content"], b"")
@@ -194,6 +199,36 @@ class NativeTransferContextTests(unittest.TestCase):
                              "instruction_content_matches")
             self.assertNotEqual(source["handoff_id"], second["handoff_id"])
             self.assertEqual(source["artifact_id"], second["artifact_id"])
+
+            instructions = InstructionRegistry(run_a.run_id)
+            def verify_edge(message, send_result, receive_record):
+                packet = json.loads(message["transfer"])
+                aid = packet["artifact_id"]
+                bundle = dict(send_result, arrival=receive_record["evidence"])
+                transfer = compare_transfer_evidence(
+                    run_a._plan, packet["sent"], registry=registry,
+                    evidence_by_artifact={aid: bundle},
+                    expected_sender_id="S", expected_receiver_id="R",
+                    instruction_registry=instructions)
+                return transfer, transfer["artifacts"][aid]["instruction_integrity"]
+
+            first_transfer, first_integrity = verify_edge(
+                wire["B"], first_result, run_b.instruction_observations[0])
+            second_transfer, second_integrity = verify_edge(
+                wire["C"], second_result, run_c.instruction_observations[0])
+            self.assertEqual(first_transfer["status"], "VERIFIED")
+            self.assertEqual(first_integrity["reason"], "instruction_content_mismatch")
+            self.assertEqual(second_integrity["reason"], "instruction_content_matches")
+            self.assertEqual(first_integrity["contract_reference"]["contract_id"], "A-B")
+            self.assertEqual(second_integrity["contract_reference"]["contract_id"], "B-C")
+            self.assertEqual(merge_transfer_result(
+                {"verdict": "PASS", "findings": []}, first_transfer)["verdict"], "ALERT")
+            self.assertEqual(merge_transfer_result(
+                {"verdict": "PASS", "findings": []}, second_transfer)["verdict"], "PASS")
+            self.assertEqual(len(instructions.transfer_instructions), 2)
+            self.assertEqual(instructions.active_for(artifact_id=source["artifact_id"]), [])
+            self.assertNotEqual(instructions.transfer_instructions[0]["context"]["handoff_id"],
+                                instructions.transfer_instructions[1]["context"]["handoff_id"])
 
             missing = dict(request, to_step="D")
             missing.pop("instructions")

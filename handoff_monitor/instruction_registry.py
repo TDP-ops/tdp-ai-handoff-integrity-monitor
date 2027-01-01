@@ -17,7 +17,77 @@ class InstructionRegistry:
             raise ValueError("Invalid registry run identifier")
         self._run_id = run_id
         self._records = {}
+        self._transfer_instructions = {}
         self._lock = RLock()
+
+    @property
+    def transfer_instructions(self):
+        """Detached, run-scoped record of signed transfer instruction observations."""
+        with self._lock:
+            return tuple(deepcopy(list(self._transfer_instructions.values())))
+
+    def _record_authenticated_transfer(self, *, plan, sent, artifact, dispatch, arrival):
+        """Record only envelopes already authenticated by the existing custody check.
+
+        Transfer instructions are observations, never policy grants. In particular,
+        this method cannot register, activate or close an authorized transformation.
+        """
+        from .receiver_evidence import _compare_instruction_commitments
+        from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
+
+        reports = {"sent": dispatch, "received": arrival}
+        if not any(report is not None and "instructions" in report["body"]
+                   for report in reports.values()):
+            return None
+        if plan["run_id"] != self._run_id or sent["run_id"] != self._run_id:
+            return {"status": "ALERT", "reason": "instruction_registry_run_mismatch"}
+        context = {k: sent[k] for k in (
+            "run_id", "handoff_id", "contract_id", "contract_version",
+            "from_step", "to_step")}
+        context.update(sent_event_id=sent["event_id"], artifact_id=artifact["artifact_id"],
+                       artifact_version_id=artifact["artifact_version_id"],
+                       attempt_number=sent.get("attempt_number", 1),
+                       retry_of_handoff_id=sent.get("retry_of_handoff_id"))
+        matches = [c for c in plan["contracts"] if (
+            c["contract_id"], c["version"], c["from_step"], c["to_step"]) == (
+            context["contract_id"], context["contract_version"],
+            context["from_step"], context["to_step"])]
+        if len(matches) != 1:
+            return {"status": "ALERT", "reason": "instruction_contract_reference_invalid"}
+        if any(report is not None and any(report["body"].get(k) != context[k]
+                                          for k in TRANSFER_EVENT_CONTEXT_FIELDS)
+               for report in reports.values()):
+            return {"status": "ALERT", "reason": "instruction_transfer_context_mismatch"}
+
+        reference = {k: context[k] for k in (
+            "contract_id", "contract_version", "from_step", "to_step")}
+        reference["plan_version"] = plan["plan_version"]
+        key = tuple(context[k] for k in TRANSFER_EVENT_CONTEXT_FIELDS)
+        with self._lock:
+            record = self._transfer_instructions.get(key, {
+                "context": context, "contract_reference": reference, "evidence": {}})
+            if record["contract_reference"] != reference:
+                return {"status": "ALERT", "reason": "instruction_contract_reference_conflict"}
+            # An identical poll is idempotent. A different signed report for the
+            # same side and transfer must never replace the first observation.
+            for side, report in reports.items():
+                if (report is not None and side in record["evidence"]
+                        and record["evidence"][side] != report):
+                    return {"status": "ALERT", "reason": "instruction_evidence_conflict"}
+            for side, report in reports.items():
+                if report is not None:
+                    record["evidence"][side] = deepcopy(report)
+            # Compare only evidence authenticated in this invocation (a cached
+            # signature may have since been revoked or become unavailable).
+            commitment = {side: report["body"].get("instructions") if report else None
+                          for side, report in reports.items()}
+            integrity = _compare_instruction_commitments(
+                commitment["sent"], commitment["received"])
+            integrity.update(context=deepcopy(context), contract_reference=deepcopy(reference),
+                             commitments=deepcopy(commitment))
+            record["integrity"] = deepcopy(integrity)
+            self._transfer_instructions[key] = record
+            return integrity
 
     def register(self, grant, *, expected, trusted_issuer_keys,
                  issuer_policy_scope, revoked_policy_refs, revoked_issuer_keys):
