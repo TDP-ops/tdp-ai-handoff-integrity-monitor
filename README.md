@@ -80,6 +80,46 @@ The planned development sequence is:
 6. Static Hugging Face demonstration
 
 
+## Native workflow observation
+
+The native Python integration uses `TransferRun`, `ObservedSender` and
+`ObservedReceiver` from `handoff_monitor.transport_adapter`. It captures
+instructions independently at the sending and receiving boundaries and
+associates them with the existing artifact and transfer evidence. The
+integration does not require operators to prepare plan or manifest JSON
+files manually; validated internal manifests remain part of the engine.
+
+- The host workflow supplies its steps, routes or explicit contracts, and
+  verifier-side participant identities. Generated route references and
+  observed version identities do not authorize transformations.
+- Each boundary binds its own native resolver and transport callback.
+  Instruction snapshots distinguish observed content (including empty
+  content), explicitly observed absence, and unavailable observations.
+- Instruction fingerprints are included in the existing signed dispatch
+  and arrival reports. The verifier checks signatures against independently
+  enrolled trust keys and correlates evidence with the exact transfer.
+- The existing instruction registry tracks authenticated transfer evidence
+  and contract references separately from signed policy authorizations.
+  Capturing an instruction does not establish its authority, semantic
+  correctness, or successful execution.
+- `verify_collected_transfers(run, sources=..., registry=...,
+  related_runs=...)` assembles internal manifests from connected native
+  observations and uses the existing verification engine. The host must
+  provide authorized evidence sources and the verifier's trust registry.
+
+A transport exception leaves the corresponding transfer outcome
+indeterminate; it is not proof of rejection or non-delivery. The current
+dispatch and arrival reports use generic outcome codes in this case and
+do not retain the original exception message.
+
+Native integration is validated in the synthetic regression suite
+([CI run 53136882234](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/actions/runs/53136882234)).
+It requires explicit integration with the host workflow and does not
+automatically intercept arbitrary agents or certify production deployment.
+Raw instruction snapshots may contain sensitive data and must remain
+within the authorized observation boundary; do not publish them or commit
+them to this repository.
+
 ## Scoped summary integrity (experimental, Lot 5)
 
 A separate, optional local adapter is available:
