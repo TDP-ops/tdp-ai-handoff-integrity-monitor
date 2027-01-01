@@ -290,7 +290,7 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
     results = {}
     from .instruction_registry import InstructionRegistry
 
-    def track_instructions(artifact, outcome, dispatch, arrival):
+    def track_instructions(artifact, outcome, dispatch, arrival, source_ids=None):
         nonlocal instruction_registry
         if not any(report is not None and "instructions" in report["body"]
                    for report in (dispatch, arrival)):
@@ -304,6 +304,7 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
         outcome["instruction_integrity"] = instruction_registry._record_authenticated_transfer(
             plan=plan, sent=sent, artifact=artifact, dispatch=dispatch, arrival=arrival,
             **({"authentication": "VERIFIED_DIRECT_OBSERVATION"} if direct else {}),
+            source_ids=source_ids,
             **({"snapshots": instruction_snapshots.get(artifact["artifact_id"], {})}
                if instruction_snapshots is not None else {}))
 
@@ -323,7 +324,9 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
                 checks["dispatch"].get("dispatch") if checks["dispatch"].get(
                     "authentication_status") in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION") else None,
                 checks["arrival"].get("arrival") if checks["arrival"].get(
-                    "authentication_status") in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION") else None)
+                    "authentication_status") in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION") else None,
+                source_ids={"sent": checks["dispatch"].get("source_id"),
+                            "received": checks["arrival"].get("source_id")})
             continue
         if bundle is None:
             results[aid] = result("UNKNOWN", "TRANSFER_EVIDENCE_MISSING")

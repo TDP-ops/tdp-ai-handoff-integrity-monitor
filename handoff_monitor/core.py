@@ -359,8 +359,12 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
     status = transfer["status"]
     if status != "VERIFIED":
         verdict = "ALERT" if status == "ALERT" else "UNKNOWN"
+        direct = any(isinstance(check, dict) and check.get("authentication_status") == "VERIFIED_DIRECT_OBSERVATION"
+                     for outcome in transfer.get("artifacts", {}).values()
+                     for check in outcome.get("checks", {}).values())
         merged["findings"].append(finding(transfer["code"], verdict,
-                                         explanation="Signed transfer evidence"))
+                                         explanation=("Authenticated transfer evidence" if direct
+                                                      else "Signed transfer evidence")))
         if verdict == "ALERT" or local["verdict"] != "ALERT":
             merged["verdict"] = verdict
     for artifact_id, outcome in transfer.get("artifacts", {}).items():
@@ -380,8 +384,11 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
             continue
         status = outcome["status"]
         verdict = {"VERIFIED": "PASS", "ALERT": "ALERT", "UNKNOWN": "UNKNOWN"}[status]
+        direct = any(isinstance(check, dict) and check.get("authentication_status") == "VERIFIED_DIRECT_OBSERVATION"
+                     for check in outcome.get("checks", {}).values())
         item = finding(outcome["code"], verdict, artifact_id,
-                       explanation="Collected signed transfer evidence")
+                       explanation=("Collected authenticated transfer evidence" if direct
+                                    else "Collected signed transfer evidence"))
         if status == "VERIFIED":
             item["evidence_status"] = "observed"
         item["transfer_scope"] = outcome["scope"]
@@ -557,3 +564,4 @@ def merge_transfer_result(local, transfer, *, received=None, sender_files=None):
                                     ("formula_header_results", "formula_header_status")))):
                 merged["verdict"] = "PASS"
     return merged
+

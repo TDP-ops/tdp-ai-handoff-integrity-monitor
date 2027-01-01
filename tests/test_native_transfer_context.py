@@ -308,6 +308,14 @@ class NativeTransferContextTests(unittest.TestCase):
                                  "VERIFIED_DIRECT_OBSERVATION")
                 self.assertEqual(outcome["instruction_integrity"]["reason"],
                                  "instruction_content_matches")
+                provenance = outcome["instruction_integrity"]["provenance"]
+                for side, participant, step, report, event in (
+                        ("sent", "S", "A", outgoing["dispatch"], "dispatch_id"),
+                        ("received", "R", "B", incoming, "arrival_id")):
+                    self.assertEqual(provenance[side], {
+                        "step_id": step, "participant_id": participant,
+                        "evidence_id": report["body"][event],
+                        "authentication_status": "VERIFIED_DIRECT_OBSERVATION"})
                 self.assertEqual(registry.transfer_instructions[0]["authenticated_content"],
                                  {"sent": b"check X", "received": b"check X"})
                 self.assertEqual(registry.active_for(artifact_id=aid), [])
@@ -415,6 +423,13 @@ class NativeTransferContextTests(unittest.TestCase):
             checks = verified["transfer_result"]["artifacts"][aid]["checks"]
             self.assertEqual(checks["dispatch"]["authentication_status"], "VERIFIED_SIGNATURE")
             self.assertEqual(checks["arrival"]["authentication_status"], "VERIFIED_SIGNATURE")
+            provenance = verified["transfer_result"]["artifacts"][aid]["instruction_integrity"]["provenance"]
+            self.assertEqual(provenance["sent"], {
+                "step_id": "A", "participant_id": "S", "evidence_id": outgoing["dispatch"]["body"]["dispatch_id"],
+                "authentication_status": "VERIFIED_SIGNATURE", "key_id": "KS", "source_id": "SLOG"})
+            self.assertEqual(provenance["received"], {
+                "step_id": "B", "participant_id": "R", "evidence_id": incoming["body"]["arrival_id"],
+                "authentication_status": "VERIFIED_SIGNATURE", "key_id": "KR", "source_id": "RLOG"})
 
             args = SimpleNamespace(native_binding="native_module:resolve",
                                    artifact_id=None, file=None)
@@ -455,6 +470,29 @@ class NativeTransferContextTests(unittest.TestCase):
                          [("A", "X", "B", "table"), ("A", "X", "D", "image")])
         self.assertEqual(record["unresolved_target_count"], 2)
         self.assertEqual(registry.active_for(artifact_id="X"), [])
+
+        # Reuse the same authenticated commitments. Missing, malformed, and
+        # altered native snapshots cannot silently become verified directives.
+        for snapshots, status, reason in (
+                ({"received": snapshot}, "UNKNOWN", "instruction_snapshot_missing"),
+                ({"sent": {"status": "OBSERVED"}, "received": snapshot},
+                 "ALERT", "instruction_snapshot_invalid"),
+                ({"sent": {"status": "OBSERVED", "content": "modified"}, "received": snapshot},
+                 "ALERT", "instruction_snapshot_mismatch")):
+            with self.subTest(reason=reason):
+                current = registry._record_authenticated_transfer(
+                    plan=plan, sent=sent, artifact=artifact, dispatch=report, arrival=report,
+                    snapshots=snapshots)
+                self.assertEqual((current["status"], current["reason"]), (status, reason))
+                self.assertEqual(registry.observed_for(artifact_id="X"), [])
+                self.assertEqual(registry.transfer_instructions[0]["authenticated_content"]["sent"],
+                                 content)
+                self.assertEqual(registry.active_for(artifact_id="X"), [])
+        current = registry._record_authenticated_transfer(
+            plan=plan, sent=sent, artifact=artifact, dispatch=report, arrival=report,
+            snapshots={"sent": snapshot, "received": snapshot})
+        self.assertEqual(current["status"], "VERIFIED")
+        self.assertEqual(len(registry.observed_for(artifact_id="X")), 2)
 
     def test_native_transport_exceptions_are_not_rejections(self):
         with tempfile.TemporaryDirectory() as directory:

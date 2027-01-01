@@ -54,7 +54,14 @@ def _instruction_value(value):
 
 def instruction_commitment(snapshot):
     """Hash original native content, not a rewritten instruction or policy."""
-    status = snapshot["status"]
+    if not isinstance(snapshot, dict):
+        raise ValueError("Invalid instruction snapshot")
+    status = snapshot.get("status")
+    if status not in ("OBSERVED", "ABSENT", "NOT_OBSERVED", "UNSUPPORTED"):
+        raise ValueError("Invalid instruction snapshot status")
+    fields = {"status", "content"} if status == "OBSERVED" else {"status"}
+    if set(snapshot) != fields:
+        raise ValueError("Invalid instruction snapshot fields")
     digest = None
     if status == "OBSERVED":
         try:
@@ -244,3 +251,4 @@ def verify_receiver_receipt(receipt, *, trusted_public_keys, expected,
             return {"status": "ALERT", "reason": "observed_bytes_mismatch"}
     return {"status": "VERIFIED_SIGNATURE",
             "reason": "signed_measurement_matches_pinned_key_and_context"}
+

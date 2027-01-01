@@ -27,7 +27,7 @@ class InstructionRegistry:
             return tuple(deepcopy(list(self._transfer_instructions.values())))
 
     def _record_authenticated_transfer(self, *, plan, sent, artifact, dispatch, arrival, snapshots=None,
-                                       authentication="VERIFIED_SIGNATURE"):
+                                       authentication="VERIFIED_SIGNATURE", source_ids=None):
         """Record only envelopes already authenticated by the existing custody check.
 
         Transfer instructions are observations, never policy grants. In particular,
@@ -69,7 +69,7 @@ class InstructionRegistry:
                 "context": context, "contract_reference": reference, "evidence": {}})
             if record["contract_reference"] != reference:
                 return {"status": "ALERT", "reason": "instruction_contract_reference_conflict"}
-            # An identical poll is idempotent. A different signed report for the
+            # An identical poll is idempotent. A different authenticated report for the
             # same side and transfer must never replace the first observation.
             for side, report in reports.items():
                 if (report is not None and side in record["evidence"]
@@ -84,21 +84,63 @@ class InstructionRegistry:
                           for side, report in reports.items()}
             integrity = _compare_instruction_commitments(
                 commitment["sent"], commitment["received"])
-            if authentication == "VERIFIED_DIRECT_OBSERVATION":
-                integrity["authentication_status"] = authentication
+            # Provenance is supplied by custody, never asserted by the directive.
+            provenance = {}
+            for side, report in reports.items():
+                if report is None:
+                    provenance[side] = None
+                    continue
+                body = report["body"]
+                sender = side == "sent"
+                origin = {
+                    "step_id": context["from_step" if sender else "to_step"],
+                    "participant_id": body.get("sender_id" if sender else "receiver_id"),
+                    "evidence_id": body.get("dispatch_id" if sender else "arrival_id"),
+                    "authentication_status": authentication,
+                }
+                if authentication == "VERIFIED_SIGNATURE":
+                    origin["key_id"] = body.get("key_id")
+                    if source_ids is not None and source_ids.get(side) is not None:
+                        origin["source_id"] = source_ids[side]
+                provenance[side] = origin
             integrity.update(context=deepcopy(context), contract_reference=deepcopy(reference),
-                             commitments=deepcopy(commitment))
-            if snapshots is not None:
-                verified_content = {}
-                for side, snapshot in snapshots.items():
-                    if side not in commitment or commitment[side] is None:
+                             commitments=deepcopy(commitment), provenance=provenance,
+                             authentication_status=authentication)
+            # Preserve already verified original content, but never use a
+            # snapshot that fails the current authenticated commitment.
+            prior = record.get("authenticated_content", {})
+            verified_content = {}
+            invalid = snapshots is not None and (
+                not isinstance(snapshots, dict) or set(snapshots) - set(reports))
+            if invalid:
+                integrity.update(status="ALERT", reason="instruction_snapshot_invalid")
+            else:
+                for side, expected in commitment.items():
+                    if expected is None:
                         continue
-                    if instruction_commitment(snapshot) != commitment[side]:
+                    if snapshots is None:
+                        if expected["status"] == "OBSERVED" and side in prior:
+                            snapshot = {"status": "OBSERVED", "content": prior[side]}
+                        else:
+                            continue  # Legacy hash-only evidence remains supported.
+                    elif side not in snapshots:
+                        if expected["status"] == "OBSERVED" and integrity["status"] != "ALERT":
+                            integrity.update(status="UNKNOWN", reason="instruction_snapshot_missing")
+                        continue
+                    else:
+                        snapshot = snapshots[side]
+                    try:
+                        actual = instruction_commitment(snapshot)
+                    except (KeyError, TypeError, ValueError):
+                        integrity.update(status="ALERT", reason="instruction_snapshot_invalid")
+                        continue
+                    if actual != expected:
                         integrity.update(status="ALERT", reason="instruction_snapshot_mismatch")
                         continue
-                    if commitment[side]["status"] == "OBSERVED":
+                    if expected["status"] == "OBSERVED":
                         verified_content[side] = deepcopy(snapshot["content"])
-                record["authenticated_content"] = verified_content
+            if snapshots is not None or prior:
+                record["authenticated_content"] = {**prior, **verified_content}
                 # Associate explicit native routing without inferring authority.
                 content = verified_content.get("sent")
                 candidates = content if isinstance(content, (list, tuple)) else [content]
@@ -187,7 +229,8 @@ class InstructionRegistry:
         with self._lock:
             return [
                 deepcopy(dict(target, transfer_context=record["context"],
-                              integrity=record["integrity"]["status"]))
+                              integrity=record["integrity"]["status"],
+                              provenance=record["integrity"]["provenance"]["sent"]))
                 for record in self._transfer_instructions.values()
                 if record["context"]["artifact_id"] == artifact_id
                 for target in record.get("observed_targets", ())
