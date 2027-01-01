@@ -175,6 +175,22 @@ class InstructionRegistry:
                     if record["state"] in ("PENDING", "EXECUTING")
                     and record["context"]["artifact_id"] == artifact_id]
 
+    def observed_for(self, *, artifact_id, target_step=None):
+        """Retrieve captured directives for an artifact and optional target step.
+
+        Use the existing authenticated transfer records directly. Observations
+        remain separate from authorized PENDING/EXECUTING instructions.
+        """
+        with self._lock:
+            return [
+                deepcopy(dict(target, transfer_context=record["context"],
+                              integrity=record["integrity"]["status"]))
+                for record in self._transfer_instructions.values()
+                if record["context"]["artifact_id"] == artifact_id
+                for target in record.get("observed_targets", ())
+                if target_step is None or target["target_step"] == target_step
+            ]
+
     def _transition(self, grant_id, *, previous, following):
         """Internal atomic state transition; callers must verify evidence first."""
         if (previous, following) not in (
