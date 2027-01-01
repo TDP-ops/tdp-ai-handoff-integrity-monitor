@@ -96,27 +96,43 @@ class InstructionRegistry:
                     if commitment[side]["status"] == "OBSERVED":
                         verified_content[side] = deepcopy(snapshot["content"])
                 record["authenticated_content"] = verified_content
-                # Native structured grants already carry the target step and
-                # artifact. Observing them does not establish policy authority.
+                # Associate explicit native routing without inferring authority.
                 content = verified_content.get("sent")
                 candidates = content if isinstance(content, (list, tuple)) else [content]
+                reachable = {context["to_step"]}
+                while True:
+                    expanded = reachable | {c["to_step"] for c in plan["contracts"]
+                                            if c["from_step"] in reachable}
+                    if expanded == reachable:
+                        break
+                    reachable = expanded
                 targets = []
                 unresolved = 0
                 for candidate in candidates:
                     if content is None:
                         break
                     body = candidate.get("body") if isinstance(candidate, dict) else None
-                    if (not isinstance(body, dict)
-                            or body.get("version") != "tdp-policy-grant-v3"
-                            or body.get("run_id") != self._run_id
-                            or body.get("artifact_id") != context["artifact_id"]
-                            or body.get("step_id") not in plan["steps"]
-                            or not isinstance(body.get("instruction"), dict)):
+                    if isinstance(body, dict) and body.get("version") == "tdp-policy-grant-v3":
+                        target, action = body.get("step_id"), body.get("instruction")
+                        valid = (body.get("run_id") == self._run_id
+                                 and body.get("artifact_id") == context["artifact_id"]
+                                 and isinstance(action, dict))
+                    elif isinstance(candidate, dict):
+                        target, action = candidate.get("target_step"), candidate.get("action")
+                        valid = (candidate.get("artifact_id", context["artifact_id"])
+                                 == context["artifact_id"]
+                                 and candidate.get("origin_step", context["from_step"])
+                                 == context["from_step"]
+                                 and isinstance(action, (str, dict)) and bool(action))
+                    else:
+                        target, action, valid = None, None, False
+                    if not valid or not isinstance(target, str) or target not in reachable:
                         unresolved += 1
                         continue
                     targets.append({"origin_step": context["from_step"],
                                     "artifact_id": context["artifact_id"],
-                                    "target_step": body["step_id"],
+                                    "target_step": target,
+                                    "action": deepcopy(action),
                                     "candidate": deepcopy(candidate)})
                 record["observed_targets"] = targets
                 record["unresolved_target_count"] = unresolved
