@@ -165,8 +165,9 @@ def observe_rejection(*, plan, sent, artifact_id, receiver_id, key_id,
     """Observe arrival and a subsequent application rejection separately.
 
     The receiver-controlled reject callback receives the exact arrived bytes.
-    Only an explicit True result establishes a reported rejection; exceptions
-    and other outcomes do not. The signed report requires independent
+    An explicit True or {"rejected": True, "reason": "..."} result reports
+    rejection. The reason is optional and attributed to the receiver. Exceptions
+    and other outcomes do not establish rejection. The signed report requires independent
     verification before it can be used as evidence.
     """
     if not callable(receive) or not callable(reject):
@@ -187,12 +188,21 @@ def observe_rejection(*, plan, sent, artifact_id, receiver_id, key_id,
         rejected = reject(data)
     except Exception:
         return arrival, None
-    if rejected is not True:
+    reason = None
+    if isinstance(rejected, dict):
+        if set(rejected) - {"rejected", "reason"} or rejected.get("rejected") is not True:
+            return arrival, None
+        reason = rejected.get("reason")
+        if reason is not None and (not isinstance(reason, str) or not reason.strip()):
+            raise ValueError("Invalid rejection reason")
+    elif rejected is not True:
         return arrival, None
     body = dict(arrival["body"])
     body.update(version="tdp-receiver-rejection-v1",
                 rejection_id="REJ-" + secrets.token_hex(16),
                 stage="receiver_rejection", code="ARTIFACT_REJECTED")
+    if reason is not None:
+        body["reason"] = reason
     payload = REJECTION_DOMAIN + json.dumps(
         body, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
         allow_nan=False).encode("ascii")
