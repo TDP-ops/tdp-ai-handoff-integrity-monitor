@@ -250,6 +250,19 @@ class NativeTransferContextTests(unittest.TestCase):
                                      run_d.instruction_observations[1])["reason"],
                              "instructions_absent_on_both_sides")
 
+            # Independently observed absence on just one side is not a match.
+            for sent_value, received_value, reason in (
+                    (b"check X", None, "received_instructions_missing"),
+                    (None, b"unexpected", "unexpected_received_instructions")):
+                with self.subTest(reason=reason):
+                    sender(run_a).send(dict(missing, instructions=sent_value))
+                    wire["D"]["instructions"] = received_value
+                    receiver(run_d).receive(wire["D"])
+                    result = compare(run_a.instruction_observations[-1],
+                                     run_d.instruction_observations[-1])
+                    self.assertEqual(result["status"], "ALERT")
+                    self.assertEqual(result["reason"], reason)
+
     def test_native_run_feeds_existing_verifier_without_manifest_files(self):
         run_a = TransferRun(steps=["A", "B"], participant_ids={"A": "S", "B": "R"})
         run_b = TransferRun(steps=["A", "B"], run_id=run_a.run_id,
