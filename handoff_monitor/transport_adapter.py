@@ -611,12 +611,16 @@ def _validate_transfer_candidate(candidate, record, body, stage):
         "receiver_rejection": ("ARTIFACT_REJECTED",),
     }
     fields = transfer_event_candidate_fields(stage)
+    if stage == "receiver_rejection" and "reason" in body:
+        fields = set(fields) | {"reason"}
+        if not isinstance(body["reason"], str) or not body["reason"].strip():
+            raise ValueError("Invalid rejection reason")
     if set(body) != fields or body["version"] != versions[stage]:
         raise ValueError("Invalid native transfer fields or version")
     if body["code"] not in codes[stage]:
         raise ValueError("Invalid transfer outcome")
     excluded = {"version", "stage", "code", "attempt_number",
-                "retry_of_handoff_id", "content_sha256", "size_bytes"}
+                "retry_of_handoff_id", "content_sha256", "size_bytes", "reason"}
     for field in fields - excluded:
         if not isinstance(body[field], str) or not IDENTIFIER.fullmatch(body[field]):
             raise ValueError("Invalid transfer identifier: " + field)
