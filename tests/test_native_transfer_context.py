@@ -349,6 +349,35 @@ class NativeTransferContextTests(unittest.TestCase):
             self.assertEqual(args.artifact_id, aid)
             self.assertEqual(Path(args.file), destination)
 
+    def test_authenticated_native_directive_targets(self):
+        registry = InstructionRegistry("RUN")
+        plan = {"run_id": "RUN", "plan_version": "1", "steps": ["A", "B", "C", "D"],
+                "contracts": [contract("A", "B"), contract("B", "C"), contract("C", "D")]}
+        sent = dict(run_id="RUN", handoff_id="H", contract_id="A-B",
+                    contract_version="1", from_step="A", to_step="B", event_id="E")
+        artifact = dict(artifact_id="X", artifact_version_id="V")
+        content = [{"target_step": "B", "action": "table"},
+                   {"target_step": "D", "action": "image"},
+                   {"target_step": "missing", "action": "invalid"},
+                   {"target_step": "C", "action": "edit", "artifact_id": "Y"}]
+        snapshot = {"status": "OBSERVED", "content": content}
+        body = dict(run_id="RUN", handoff_id="H", contract_id="A-B",
+                    contract_version="1", from_step="A", to_step="B",
+                    sent_event_id="E", artifact_id="X", artifact_version_id="V",
+                    attempt_number=1, retry_of_handoff_id=None,
+                    instructions=instruction_commitment(snapshot))
+        report = {"body": body}
+        # This internal method receives evidence authenticated by custody.
+        registry._record_authenticated_transfer(
+            plan=plan, sent=sent, artifact=artifact, dispatch=report, arrival=report,
+            snapshots={"sent": snapshot, "received": snapshot})
+        record = registry.transfer_instructions[0]
+        self.assertEqual([(t["origin_step"], t["artifact_id"], t["target_step"], t["action"])
+                          for t in record["observed_targets"]],
+                         [("A", "X", "B", "table"), ("A", "X", "D", "image")])
+        self.assertEqual(record["unresolved_target_count"], 2)
+        self.assertEqual(registry.active_for(artifact_id="X"), [])
+
     def test_native_transport_exceptions_are_not_rejections(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "artifact"
