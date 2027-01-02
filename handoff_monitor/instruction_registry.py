@@ -237,6 +237,92 @@ class InstructionRegistry:
                 if target_step is None or target["target_step"] == target_step
             ]
 
+    def verify_observed_boundary(self, *, plan, artifact_id, step_id, origins,
+                                 incoming, outgoing, before, after):
+        """Verify native directives against actual bytes without granting authority.
+
+        Only directives from authenticated ancestor transfers apply. A passive
+        comparison never activates a policy grant or invokes the application.
+        """
+        import hashlib
+        from .policy_evidence import _valid_instruction
+        from .transformation_dispatch import compare_captured_transformation
+        from .protection_integrity import verify_protected_members
+
+        if incoming.get("status") != "VERIFIED" or outgoing.get("status") != "VERIFIED":
+            return {"status": "NOT_APPLICABLE"}
+        arrival = incoming["checks"]["arrival"]["arrival"]["body"]
+        dispatch = outgoing["checks"]["dispatch"]["dispatch"]["body"]
+        if (arrival["run_id"] != self._run_id or dispatch["run_id"] != self._run_id
+                or arrival["artifact_id"] != artifact_id or dispatch["artifact_id"] != artifact_id
+                or arrival["to_step"] != step_id or dispatch["from_step"] != step_id
+                or arrival["receiver_id"] != dispatch["sender_id"]):
+            return {"status": "ALERT", "code": "NATIVE_INSTRUCTION_CONTEXT_MISMATCH"}
+        reachable = {step_id}
+        while True:
+            expanded = reachable | {c["to_step"] for c in plan["contracts"]
+                                    if c["from_step"] in reachable}
+            if expanded == reachable:
+                break
+            reachable = expanded
+        directives = [target for target in self.observed_for(artifact_id=artifact_id)
+                      if target["integrity"] == "VERIFIED"
+                      and target["transfer_context"]["handoff_id"] in origins
+                      and target["target_step"] in reachable
+                      # A policy grant is not established merely by observing it.
+                      and "target_step" in target["candidate"]]
+        if not directives:
+            return {"status": "NOT_APPLICABLE"}
+        current = []
+        pending = []
+        for target in directives:
+            action = target["action"]
+            group = current if target["target_step"] == step_id else pending
+            if action not in group:
+                group.append(action)
+        if not current and not any(_valid_instruction(item) for item in pending):
+            return {"status": "NOT_APPLICABLE"}
+        if not isinstance(before, bytes) or not isinstance(after, bytes):
+            return {"status": "UNKNOWN", "code": "NATIVE_TRANSFORMATION_CAPTURE_MISSING"}
+        for data, body in ((before, arrival), (after, dispatch)):
+            if (hashlib.sha256(data).hexdigest(), len(data)) != (
+                    body["content_sha256"], body["size_bytes"]):
+                return {"status": "ALERT", "code": "NATIVE_TRANSFORMATION_CAPTURE_MISMATCH"}
+        comparison = None
+        if current:
+            if len(current) != 1 or not _valid_instruction(current[0]):
+                return {"status": "UNKNOWN", "code": "NATIVE_INSTRUCTION_SCOPE_UNVERIFIABLE"}
+            action = current[0]
+            if action["agent_id"] != arrival["receiver_id"]:
+                return {"status": "ALERT", "code": "NATIVE_INSTRUCTION_AGENT_MISMATCH"}
+            comparison = compare_captured_transformation({
+                "status": "CAPTURED", "instruction": action,
+                "before": {"data": before}, "after": {"data": after}})
+            if comparison["status"] != "PASS_SCOPED":
+                return comparison
+        # Protect the explicitly named members reserved for a later step.
+        # The existing format comparator, not a new parser, establishes changes.
+        for action in pending:
+            if not _valid_instruction(action) or before == after:
+                continue
+            selectors = sorted(set(action["required"] + action["permitted"] + action["protected"]))
+            fmt = action["parameters"].get("format")
+            if fmt == "txt":
+                if comparison is None or current[0]["parameters"].get("format") != "txt":
+                    return {"status": "UNKNOWN", "code": "NATIVE_PENDING_TEXT_SCOPE_UNVERIFIABLE"}
+                # Text removal locators refer to original input lines.
+                if set(comparison.get("removed", ())) & set(selectors):
+                    return {"status": "ALERT", "code": "PREMATURE_ARTIFACT_MODIFICATION"}
+            else:
+                protection = verify_protected_members(fmt, before, after, selectors)
+                if protection["status"] != "VERIFIED":
+                    return dict(protection, code=("PREMATURE_ARTIFACT_MODIFICATION"
+                                                  if protection["status"] == "ALERT" else protection["code"]))
+        if comparison is not None:
+            return {"status": "VERIFIED", "code": "NATIVE_INSTRUCTION_TRANSFORMATION_VERIFIED",
+                    "comparison": comparison}
+        return {"status": "VERIFIED", "code": "NATIVE_PENDING_PROTECTION_VERIFIED"}
+
     def _transition(self, grant_id, *, previous, following):
         """Internal atomic state transition; callers must verify evidence first."""
         if (previous, following) not in (

@@ -154,7 +154,7 @@ def compare_handoff_with_summary_validated(plan, sent, received, *,
     return core
 
 
-def compare_journey_validated(plan, handoffs, *, file_evidence=None):
+def compare_journey_validated(plan, handoffs, *, file_evidence=None, _native_technical_contract_ids=()):
     """Validate every event and the plan before multi-hop comparison.
 
     This validates caller-supplied records, not remote receipt or provenance.
@@ -218,5 +218,8 @@ def compare_journey_validated(plan, handoffs, *, file_evidence=None):
         }
     if plan.get("journey_mode", "linear") == "dag":
         from .dag import compare_dag_journey
-        return compare_dag_journey(plan, handoffs, file_evidence=file_evidence)
-    return compare_journey(plan, handoffs, file_evidence=file_evidence)
+        return compare_dag_journey(plan, handoffs, file_evidence=file_evidence,
+                                   _native_technical_contract_ids=_native_technical_contract_ids)
+    return compare_journey(plan, handoffs, file_evidence=file_evidence,
+                           _native_technical_contract_ids=_native_technical_contract_ids)
+

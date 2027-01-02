@@ -95,17 +95,27 @@ files manually; validated internal manifests remain part of the engine.
 - Each boundary binds its own native resolver and transport callback.
   Instruction snapshots distinguish observed content (including empty
   content), explicitly observed absence, and unavailable observations.
-- Instruction fingerprints are included in the existing signed dispatch
-  and arrival reports. The verifier checks signatures against independently
-  enrolled trust keys and correlates evidence with the exact transfer.
+- Instruction fingerprints are included in dispatch and arrival observations.
+  For independent sources, the verifier checks signatures against enrolled
+  trust keys. For a trusted host with both callbacks in the same monitor
+  process, one verifier-owned `TransferRun(direct_observation=True, ...)`
+  binds every participant and captures the observations directly, without
+  signing keys or an external log registry. Unsigned exported evidence is
+  not accepted by the external collector.
 - The existing instruction registry tracks authenticated transfer evidence
   and contract references separately from signed policy authorizations.
-  Capturing an instruction does not establish its authority, semantic
-  correctness, or successful execution.
+  Capturing an instruction alone does not establish its authority, semantic
+  correctness, or successful execution. Explicit native transformation
+  directives are checked at their assigned step using the existing
+  format-specific comparators and authenticated before/after bytes.
+  Future-step selectors are checked for premature changes. Independent
+  policy grants and execution gates are not replaced by this observation.
 - `verify_collected_transfers(run, sources=..., registry=...,
   related_runs=...)` assembles internal manifests from connected native
-  observations and uses the existing verification engine. The host must
-  provide authorized evidence sources and the verifier's trust registry.
+  observations and uses the existing verification engine. For independent
+  sources, the host provides authorized evidence sources and the verifier's
+  trust registry. For direct observation, call `verify_collected_transfers(run)`
+  on the same run, without external sources, registry, or related runs.
 
 A transport exception leaves the corresponding transfer outcome
 indeterminate; it is not proof of rejection or non-delivery. The current
@@ -136,14 +146,57 @@ them to this repository.
    actual received bytes, `False` for an explicit negative result, or
    `None` for an indeterminate result. The sender callback returns
    `True` only for confirmed transport acceptance, not remote receipt.
-4. Enroll participant keys and authorized signed-report sources in the
-   verifier-owned `ReceiverTrustRegistry`. Keep private signing keys
-   at their respective boundaries. Persist signed reports using the
-   existing collector's supported log formats.
-5. Call `verify_collected_transfers` with the native run, related runs,
-   authorized sources and trust registry. Inspect both the transfer
-   outcome and instruction-integrity findings. Supply independently
-   authenticated policy approvals when checking authorized changes.
+4. For separate trust domains, enroll participant keys and signed-report
+   sources in the verifier-owned `ReceiverTrustRegistry`. Keep signing
+   keys at their respective boundaries. For same-process direct
+   observation, configure a shared run with the trusted participant mapping
+   and `direct_observation=True`; omit both adapter signing parameters.
+5. Call `verify_collected_transfers` with the appropriate observation mode.
+   Inspect transfer outcomes, instruction integrity, and interhop
+   transformation results. Supply independently authenticated policy
+   approvals when an explicit contract requires them.
+
+### Checking an instruction at the assigned step
+
+The resolver captures the host's real native directive, not an instruction
+invented by the monitor. For example, if the host already expresses a
+JSON removal with exact selectors, it can expose the following native value:
+
+```python
+directive = {
+    "target_step": "C",
+    "action": {
+        "agent_id": "agent-C",
+        "operation": "remove",
+        "parameters": {"format": "json", "transform_id": "remove-member"},
+        "limits": {},
+        "required": ["/obsolete"],
+        "permitted": [],
+        "protected": ["/keep"],
+    },
+}
+```
+
+When the directive is observed on A → B for the same artifact, the
+monitor follows the actual transfer path; it checks the relevant selectors
+before C and compares C's observed input and output using the existing JSON
+comparator. The same mechanism uses the existing supported-format comparators.
+Native metadata-generated route references are not policy grants. Explicit
+contract controls and signed-grant authorization, activation and closure remain
+independent. The monitor does not call the application's transformation merely
+because it saw a directive.
+
+The native adapters retain bounded immutable payload bytes (up to 32 MiB
+per observed payload) in the run for before/after checking, and do not
+include them in public instruction snapshots or verdicts. Path-based
+format validators use private temporary copies of those historical bytes,
+removed when verification completes; later edits of a working file do not
+replace an earlier observation. Keep the run inside the authorized
+observation boundary. The operation must have an
+observable input and output; a terminal step without an observed output
+cannot be certified. Unstructured instructions are preserved verbatim;
+an explicit target without a supported, unambiguous comparison scope is
+not silently marked executed. No semantic model or new dependency is used.
 
 ### Integration example
 
@@ -258,3 +311,4 @@ Do not commit API keys, environment files, private traces, client files, credent
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE). Third-party components, if incorporated later, will retain their applicable licenses and attribution notices.
+

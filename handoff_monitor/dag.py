@@ -11,7 +11,7 @@ from .core import compare_handoff, finding
 from .journey import _boundary_key, _items
 
 
-def compare_dag_journey(plan, handoffs, *, file_evidence=None):
+def compare_dag_journey(plan, handoffs, *, file_evidence=None, _native_technical_contract_ids=()):
     issues, results = [], []
     steps = plan.get("steps", [])
     valid_steps = set(steps)
@@ -209,8 +209,21 @@ def compare_dag_journey(plan, handoffs, *, file_evidence=None):
                     issues.append(finding("MISSING_REQUIRED_ARTIFACT", "ALERT", aid,
                                           "Required DAG artifact not propagated"))
                 elif current.get("artifact_version_id") != prior.get("artifact_version_id"):
-                    issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid,
-                                          "DAG transformation needs trusted lineage proof"))
+                    parents = [arrival for arrival in arrivals
+                               if aid in (_items(arrival) or {})]
+                    if (sent["contract_id"] in _native_technical_contract_ids
+                            and len(parents) == 1
+                            and current.get("parent_version_ids") == [prior["artifact_version_id"]]
+                            and not current.get("derived_from_artifact_ids")
+                            and not current.get("replaces_artifact_id")):
+                        issue = finding("UNVERIFIABLE", "UNKNOWN", aid,
+                                        "Native version transition needs observed instruction verification")
+                        issue.update(incoming_handoff_id=parents[0]["handoff_id"],
+                                     outgoing_handoff_id=sent["handoff_id"])
+                        issues.append(issue)
+                    else:
+                        issues.append(finding("UNVERIFIABLE", "UNKNOWN", aid,
+                                              "DAG transformation needs trusted lineage proof"))
                 elif (current.get("kind") != prior.get("kind")
                       or current.get("checks") != prior.get("checks")
                       or (prior.get("content_sha256") and current.get("content_sha256")
@@ -228,3 +241,4 @@ def compare_dag_journey(plan, handoffs, *, file_evidence=None):
                                   explanation="DAG custody evidence not authenticated"))
     return {"run_id": plan["run_id"], "verdict": verdict,
             "handoffs": results, "findings": issues}
+

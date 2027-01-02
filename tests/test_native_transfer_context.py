@@ -331,6 +331,118 @@ class NativeTransferContextTests(unittest.TestCase):
                     incoming, stage="receiver_arrival", expected=expected)["status"],
                     "VERIFIED_SIGNATURE")
 
+    def test_native_instruction_runs_at_the_bound_step(self):
+        action = {"agent_id": "C", "operation": "remove",
+                  "parameters": {"format": "json", "transform_id": "remove-member"},
+                  "limits": {}, "required": ["/remove"], "permitted": [],
+                  "protected": ["/keep"]}
+        initial = b'{"remove":1,"keep":2}'
+        final = b'{"keep":2}'
+        for direct, payloads, expected in (
+                (True, [initial, initial, final, final], "VERIFIED"),
+                (False, [initial, initial, final, final], "VERIFIED"),
+                (True, [initial, final, final, final], "ALERT"),
+                (True, [initial, initial, initial, initial], "ALERT"),
+                (True, [initial, initial, b'{"keep":3}', b'{"keep":3}'], "ALERT")):
+            with self.subTest(direct=direct, payloads=payloads), tempfile.TemporaryDirectory() as directory:
+                steps = ["A", "B", "C", "D", "E"]
+                run = TransferRun(steps=steps, participant_ids={step: step for step in steps},
+                                  direct_observation=direct)
+                registry = InstructionRegistry(run.run_id)
+                trust = None
+                sources = {}
+                keys = {}
+                if not direct:
+                    trust = ReceiverTrustRegistry(Path(directory) / "trust.sqlite")
+                    for step in steps:
+                        key = Ed25519PrivateKey.generate()
+                        public = key.public_key().public_bytes(
+                            serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+                        trust.enroll_sender_key(sender_id=step, key_id="K"+step, public_key=public,
+                            independently_expected_sha256=hashlib.sha256(public).hexdigest())
+                        trust.enroll_key(receiver_id=step, key_id="K"+step, public_key=public)
+                        keys[step] = {"key_id": "K"+step, "private_key": key}
+                previous = None
+                for i, (a, b) in enumerate(zip(steps, steps[1:])):
+                    # Real workflows can reuse their working file at every step.
+                    source = Path(directory) / "working-source.json"
+                    dest = Path(directory) / "working-destination.json"
+                    source.write_bytes(payloads[i])
+                    wire = {}
+                    directive = {"target_step": "C", "action": action} if i == 0 else None
+
+                    def send(data, context):
+                        wire.update(data=data, transfer=context["transfer"])
+                        dest.write_bytes(data)
+                        return True
+
+                    sender = ObservedSender(send=send, sender_id=a, resolve=lambda: dict(
+                        run=run, from_step=a, to_step=b, artifact={"kind": "json"},
+                        file_path=source, prior_transfer=previous, instructions=directive),
+                        **keys.get(a, {}))
+                    receiver = ObservedReceiver(receive=lambda context: wire["data"], receiver_id=b,
+                        resolve=lambda: dict(run=run, transfer=wire["transfer"], instructions=directive,
+                                             received_metadata={"file_path": dest}),
+                        **keys.get(b, {}))
+                    dispatch = sender.send()["dispatch"]
+                    _, arrival = receiver.receive()
+                    if not direct:
+                        for stage, participant, report in (("sender_dispatch", a, dispatch),
+                                                            ("receiver_arrival", b, arrival)):
+                            source_id = f"{i}-{stage}"
+                            log = Path(directory) / (source_id + ".jsonl")
+                            log.write_text(json.dumps(report) + "\n", encoding="utf-8")
+                            trust.enroll_transfer_source(source_id=source_id, location=log,
+                                stage=stage, participant_id=participant, key_id="K"+participant)
+                            sources[source_id] = log
+                    previous = wire["transfer"]
+                result = verify_collected_transfers(run, instruction_registry=registry,
+                    **({} if direct else {"registry": trust, "sources": sources}))
+                self.assertEqual(result.get("transfer_continuity_status"), expected, result)
+                if expected == "VERIFIED":
+                    self.assertEqual(result["verdict"], "PASS", [(f["code"], f.get("explanation")) for f in result["findings"]])
+                    boundaries = result["transfer_continuity_results"]
+                    self.assertEqual(next(iter(boundaries[1]["artifacts"].values()))["code"],
+                                     "NATIVE_INSTRUCTION_TRANSFORMATION_VERIFIED")
+                self.assertEqual(registry.active_for(
+                    artifact_id=run.instruction_observations[0]["artifact_id"]), [])
+
+    def test_native_directives_follow_actual_dag_branch(self):
+        steps = ["A", "B", "C", "D", "E", "F"]
+        routes = [("A", "B"), ("B", "C"), ("B", "E"), ("C", "D"), ("E", "F")]
+        action = {"agent_id": "C", "operation": "remove",
+                  "parameters": {"format": "json", "transform_id": "remove-member"},
+                  "limits": {}, "required": ["/remove"], "permitted": [],
+                  "protected": ["/keep"]}
+        with tempfile.TemporaryDirectory() as directory:
+            run = TransferRun(steps=steps, routes=routes, journey_mode="dag",
+                              participant_ids={step: step for step in steps}, direct_observation=True)
+            previous = {}
+            for a, b in routes:
+                source = Path(directory) / (a + b + ".json")
+                source.write_bytes(b'{"keep":2}' if a == "C" else b'{"remove":1,"keep":2}')
+                wire = {}
+                directive = {"target_step": "C", "action": action} if a == "A" else None
+
+                def send(data, context):
+                    wire.update(data=data, transfer=context["transfer"])
+                    return True
+
+                ObservedSender(send=send, sender_id=a, resolve=lambda: dict(
+                    run=run, from_step=a, to_step=b, artifact={"kind": "json", "required": True},
+                    file_path=source, prior_transfer=previous.get(a),
+                    instructions=directive)).send()
+                ObservedReceiver(receive=lambda context: wire["data"], receiver_id=b,
+                    resolve=lambda: dict(run=run, transfer=wire["transfer"],
+                                         instructions=directive)).receive()
+                previous[b] = wire["transfer"]
+            result = verify_collected_transfers(run)
+            self.assertEqual(result["transfer_continuity_status"], "VERIFIED")
+            self.assertEqual(result["verdict"], "PASS", result.get("findings"))
+            checks = [item["code"] for boundary in result["transfer_continuity_results"]
+                      for item in boundary["artifacts"].values()]
+            self.assertEqual(checks.count("NATIVE_INSTRUCTION_TRANSFORMATION_VERIFIED"), 1)
+
     def test_direct_observation_requires_bound_participants_and_no_key_fallback(self):
         with self.assertRaises(ValueError):
             TransferRun(steps=["A", "B"], direct_observation=True)

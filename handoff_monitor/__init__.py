@@ -59,7 +59,8 @@ def compare_journey_complete_validated(
         outcome_reports_by_handoff=None, receiver_registry=None,
         receiver_ids_by_handoff=None, transfer_evidence_by_handoff=None,
         transfer_registry=None, sender_ids_by_handoff=None, collected_transfer=False,
-        instruction_registry=None, instruction_snapshots=None):
+        instruction_registry=None, instruction_snapshots=None,
+        native_payloads=None, native_technical_contract_ids=()):
     """Validated multi-hop format and optional signed receiver observations."""
     from .journey_complete import compare_journey_complete_validated as validated
     return validated(
@@ -70,6 +71,7 @@ def compare_journey_complete_validated(
         transfer_evidence_by_handoff=transfer_evidence_by_handoff,
         transfer_registry=transfer_registry, sender_ids_by_handoff=sender_ids_by_handoff,
         collected_transfer=collected_transfer, instruction_registry=instruction_registry,
+        native_payloads=native_payloads, native_technical_contract_ids=native_technical_contract_ids,
         **({"instruction_snapshots": instruction_snapshots} if instruction_snapshots is not None else {}))
 
 
@@ -200,7 +202,7 @@ def verify_collected_transfers(run, *, sources=None, registry=None, related_runs
             registry = run
         elif sources is None or registry is None or isinstance(registry, TransferRun):
             raise ValueError("External observation requires sources and a trust registry")
-        native = run.verification_inputs(related_runs=related_runs)
+        native = run.verification_inputs(related_runs=related_runs, _include_payloads=True)
     except (ValueError, TypeError, KeyError) as exc:
         return {"verdict": "ALERT", "findings": [
             finding("INVALID_NATIVE_TRANSFER_CONTEXT", "ALERT",
@@ -209,13 +211,34 @@ def verify_collected_transfers(run, *, sources=None, registry=None, related_runs
         return {"verdict": "UNKNOWN", "findings": [
             finding("NATIVE_TRANSFER_OBSERVATION_MISSING", "UNKNOWN",
                     explanation=str(exc))], "collection_results": {}}
-    return _verify_collected_transfers(
-        **native, sources=sources, registry=registry, max_bytes=max_bytes,
-        policy_approvals=policy_approvals, trusted_issuer_keys=trusted_issuer_keys,
-        issuer_policy_scope=issuer_policy_scope, revoked_policy_refs=revoked_policy_refs,
-        revoked_issuer_keys=revoked_issuer_keys,
-        policy_approvals_by_handoff=policy_approvals_by_handoff,
-        instruction_registry=instruction_registry)
+    # Existing format validators consume file paths. Give them the historical
+    # observed bytes, not a working file a later agent may have overwritten.
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from uuid import uuid4
+    try:
+        with TemporaryDirectory(prefix="handoff-native-") as directory:
+            for hid, artifacts in native["native_payloads"].items():
+                paths = native["file_evidence"][hid]
+                for aid, payloads in artifacts.items():
+                    for side, data in payloads.items():
+                        role = "sender_files" if side == "sent" else "receiver_files"
+                        mapping = paths.setdefault(role, {})
+                        suffix = Path(mapping[aid]).suffix if aid in mapping else ""
+                        path = Path(directory) / (uuid4().hex + suffix)
+                        path.write_bytes(data)
+                        mapping[aid] = path
+            return _verify_collected_transfers(
+                **native, sources=sources, registry=registry, max_bytes=max_bytes,
+                policy_approvals=policy_approvals, trusted_issuer_keys=trusted_issuer_keys,
+                issuer_policy_scope=issuer_policy_scope, revoked_policy_refs=revoked_policy_refs,
+                revoked_issuer_keys=revoked_issuer_keys,
+                policy_approvals_by_handoff=policy_approvals_by_handoff,
+                instruction_registry=instruction_registry)
+    except OSError as exc:
+        return {"verdict": "ERROR", "findings": [], "collection_results": {},
+                "technical_errors": [{"status": "ERROR", "code": "NATIVE_CAPTURE_IO_ERROR",
+                                      "error_type": type(exc).__name__}]}
 
 
 def _verify_collected_transfers(plan, handoffs, *, sources, registry,
@@ -224,7 +247,8 @@ def _verify_collected_transfers(plan, handoffs, *, sources, registry,
                                 policy_approvals=None, trusted_issuer_keys=None,
                                 issuer_policy_scope=None, revoked_policy_refs=None,
                                 revoked_issuer_keys=None, policy_approvals_by_handoff=None,
-                                instruction_registry=None, instruction_snapshots=None):
+                                instruction_registry=None, instruction_snapshots=None,
+                                native_payloads=None, native_technical_contract_ids=()):
     """Internal verifier for resolved manifests and deterministic replay fixtures."""
     from .validation import _validators
     from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS, TransferRun
@@ -312,6 +336,8 @@ def _verify_collected_transfers(plan, handoffs, *, sources, registry,
             sender_ids_by_handoff=sender_ids_by_handoff,
             receiver_ids_by_handoff=receiver_ids_by_handoff,
             collected_transfer=collected,
+            native_payloads=native_payloads if collected else None,
+            native_technical_contract_ids=native_technical_contract_ids,
             **({"instruction_snapshots": instruction_snapshots}
                if collected and instruction_snapshots is not None else {}),
             **({"instruction_registry": instruction_registry}

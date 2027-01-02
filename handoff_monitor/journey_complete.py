@@ -9,7 +9,9 @@ from .format_handoff import compare_handoff_with_format_health
 from .core import finding
 
 
-def _compare_collected_boundary(previous, following, transfers, instruction_registry=None):
+def _compare_collected_boundary(previous, following, transfers, instruction_registry=None,
+                                *, plan=None, native_payloads=None, ancestors=None,
+                                native_technical_contract_ids=()):
     """Compare authenticated observations across one intermediate step."""
     left = previous["received"]
     right = following["sent"]
@@ -41,11 +43,32 @@ def _compare_collected_boundary(previous, following, transfers, instruction_regi
                 handoff_id=right["handoff_id"], incoming=before, outgoing=after)
             if check["code"] != "CLOSED_REFERENCE_UNAVAILABLE":
                 entry = check
+        if native_payloads is not None and instruction_registry is not None:
+            left_id, right_id = left["handoff_id"], right["handoff_id"]
+            check = instruction_registry.verify_observed_boundary(
+                plan=plan, artifact_id=aid, step_id=right["from_step"],
+                origins=ancestors(left_id, aid), incoming=before, outgoing=after,
+                before=native_payloads.get(left_id, {}).get(aid, {}).get("received"),
+                after=native_payloads.get(right_id, {}).get(aid, {}).get("sent"))
+            if check["status"] in ("ALERT", "ERROR", "UNKNOWN") and entry["status"] != "ALERT":
+                entry = check
+            elif (check["code"] if "code" in check else None) == "NATIVE_INSTRUCTION_TRANSFORMATION_VERIFIED":
+                # An explicit technical route has no transformation policy of
+                # its own. Never override an explicit contract or a byte conflict.
+                if (entry["code"] == "INTERHOP_TRANSFORMATION_UNVERIFIED"
+                        and right["contract_id"] in native_technical_contract_ids):
+                    artifact = next(a for a in right["artifacts"] if a["artifact_id"] == aid)
+                    if artifact.get("parent_version_ids") == [arrival["artifact_version_id"]] and not (
+                            artifact.get("derived_from_artifact_ids") or artifact.get("replaces_artifact_id")):
+                        entry = check
+                else:
+                    entry["native_instruction_check"] = check
         results[aid] = entry
     return results
 
 
-def _reconcile_closed_edge_findings(handoffs, enhanced, boundaries, registry):
+def _reconcile_closed_edge_findings(handoffs, enhanced, boundaries, registry,
+                                    *, native_verified=(), continuity=()):
     """Resolve only direct ancestry and lifecycle claims covered by closure."""
     by_id = {hop["sent"]["handoff_id"]: (hop, edge)
              for hop, edge in zip(handoffs, enhanced)}
@@ -78,6 +101,43 @@ def _reconcile_closed_edge_findings(handoffs, enhanced, boundaries, registry):
                 and not a.get("derived_from_artifact_ids") and not a.get("replaces_artifact_id")
                 for a in prior)):
             covered_lineage.setdefault(right, set()).add((aid, new, old))
+    # Propagate a native, independently verified simple parent relationship
+    # through the exact authenticated path (including later unchanged hops).
+    if native_verified:
+        links = [(boundary["incoming_handoff_id"], boundary["outgoing_handoff_id"], aid)
+                 for boundary in continuity for aid, item in boundary["artifacts"].items()
+                 if item["status"] == "VERIFIED"]
+        def artifact_pair(hid, aid):
+            hop = by_id[hid][0]
+            return [a for side in ("sent", "received") for a in hop[side]["artifacts"]
+                    if a["artifact_id"] == aid]
+        changed = True
+        while changed:
+            changed = False
+            for left, right, aid in links:
+                prior, following = artifact_pair(left, aid), artifact_pair(right, aid)
+                if len(prior) != 2 or len(following) != 2:
+                    continue
+                def ancestry(a):
+                    return (a["artifact_version_id"], tuple(a.get("parent_version_ids", ())),
+                            bool(a.get("derived_from_artifact_ids") or a.get("replaces_artifact_id")))
+                old, parents, complex_parent = ancestry(prior[0])
+                new, new_parents, complex_new = ancestry(following[0])
+                if (ancestry(prior[1]) != ancestry(prior[0])
+                        or ancestry(following[1]) != ancestry(following[0])
+                        or complex_parent or complex_new or len(new_parents) != 1):
+                    continue
+                previous_known = not parents or (len(parents) == 1 and
+                    (aid, old, parents[0]) in covered_lineage.get(left, set()))
+                if not previous_known:
+                    continue
+                if (((left, right, aid) in native_verified and new_parents == (old,))
+                        or (old == new and parents == new_parents and parents)):
+                    item = (aid, new, new_parents[0])
+                    known = covered_lineage.setdefault(right, set())
+                    if item not in known:
+                        known.add(item)
+                        changed = True
     for hid, (hop, edge) in by_id.items():
         if edge["verdict"] != "UNKNOWN":
             continue
@@ -134,7 +194,8 @@ def compare_journey_complete_validated(
         outcome_reports_by_handoff=None, receiver_registry=None,
         receiver_ids_by_handoff=None, transfer_evidence_by_handoff=None,
         transfer_registry=None, sender_ids_by_handoff=None, collected_transfer=False,
-        instruction_registry=None, instruction_snapshots=None):
+        instruction_registry=None, instruction_snapshots=None,
+        native_payloads=None, native_technical_contract_ids=()):
     """Combine strict journey checks with supported local format checks per hop.
 
     file_evidence maps handoff_id -> {"sender_files": ..., "receiver_files": ...}.
@@ -143,7 +204,8 @@ def compare_journey_complete_validated(
     keyed by handoff_id. Receiver IDs and trusted keys belong to the verifier.
     """
     base = compare_journey_validated(
-        plan, handoffs, file_evidence=file_evidence)
+        plan, handoffs, file_evidence=file_evidence,
+        _native_technical_contract_ids=native_technical_contract_ids)
     # Invalid input cannot be inspected safely or converted to a different
     # finding by any downstream format parser.
     if any(x.get("code") == "INVALID_MANIFEST"
@@ -242,14 +304,34 @@ def compare_journey_complete_validated(
             statuses = [t["status"] for t in transfers.values()]
             result["transfer_edge_results"] = transfers
             if collected_transfer:
-                boundaries = (_dag_collected_boundaries(handoffs)
-                              if plan.get("journey_mode", "linear") == "dag"
-                              else zip(handoffs, handoffs[1:]))
+                boundaries = list(_dag_collected_boundaries(handoffs)
+                                  if plan.get("journey_mode", "linear") == "dag"
+                                  else zip(handoffs, handoffs[1:]))
+                predecessors = {}
+                for previous, following in boundaries:
+                    predecessors.setdefault(following["sent"]["handoff_id"], set()).add(
+                        previous["sent"]["handoff_id"])
+
+                def ancestors(hid, aid):
+                    # Traverse only the actual observed path of this artifact,
+                    # not other branches of the workflow's declared graph.
+                    seen, pending = set(), [hid]
+                    while pending:
+                        current = pending.pop()
+                        if current in seen or transfers[current]["artifacts"].get(aid, {}).get("status") != "VERIFIED":
+                            continue
+                        seen.add(current)
+                        pending.extend(predecessors.get(current, ()))
+                    return seen
+
                 result["transfer_continuity_results"] = [
                     {"incoming_handoff_id": previous["sent"]["handoff_id"],
                      "outgoing_handoff_id": following["sent"]["handoff_id"],
-                     "artifacts": _compare_collected_boundary(previous, following, transfers,
-                                                               instruction_registry)}
+                     "artifacts": _compare_collected_boundary(
+                         previous, following, transfers,
+                         capture_registry if native_payloads is not None else instruction_registry,
+                         plan=plan, native_payloads=native_payloads, ancestors=ancestors,
+                         native_technical_contract_ids=native_technical_contract_ids)}
                     for previous, following in boundaries]
                 continuity = result["transfer_continuity_results"]
                 # Preserve exact boundary identity alongside the independently
@@ -264,14 +346,19 @@ def compare_journey_complete_validated(
                     for aid, entry in boundary["artifacts"].items()
                     if entry["status"] == "VERIFIED"
                     and entry["code"] == "CLOSED_BOUNDARY_REFERENCE_MATCH"]
-                if instruction_registry is not None:
-                    _reconcile_closed_edge_findings(
-                        handoffs, enhanced, result["verified_transformation_boundaries"],
-                        instruction_registry)
                 verified_boundaries = {
                     (entry["incoming_handoff_id"], entry["outgoing_handoff_id"],
                      entry["artifact_id"])
                     for entry in result["verified_transformation_boundaries"]}
+                native_verified = {
+                    (boundary["incoming_handoff_id"], boundary["outgoing_handoff_id"], aid)
+                    for boundary in continuity for aid, entry in boundary["artifacts"].items()
+                    if entry["status"] == "VERIFIED"
+                    and entry["code"] == "NATIVE_INSTRUCTION_TRANSFORMATION_VERIFIED"}
+                if instruction_registry is not None or native_verified:
+                    _reconcile_closed_edge_findings(
+                        handoffs, enhanced, result["verified_transformation_boundaries"],
+                        instruction_registry, native_verified=native_verified, continuity=continuity)
                 # Supersede only the legacy finding for this exact proven
                 # transition. Preserve all unrelated findings and ALERTs.
                 result["findings"] = [
@@ -279,11 +366,14 @@ def compare_journey_complete_validated(
                     if not (
                         issue.get("code") == "UNVERIFIABLE"
                         and issue.get("verdict") == "UNKNOWN"
-                        and issue.get("explanation") ==
-                        "Version transition declared but not authenticated"
-                        and (issue.get("incoming_handoff_id"),
-                             issue.get("outgoing_handoff_id"),
-                             issue.get("artifact_id")) in verified_boundaries)]
+                        and ((issue.get("explanation") ==
+                              "Version transition declared but not authenticated"
+                              and (issue.get("incoming_handoff_id"), issue.get("outgoing_handoff_id"),
+                                   issue.get("artifact_id")) in verified_boundaries)
+                             or (issue.get("explanation") ==
+                                 "Native version transition needs observed instruction verification"
+                                 and (issue.get("incoming_handoff_id"), issue.get("outgoing_handoff_id"),
+                                      issue.get("artifact_id")) in native_verified)))]
                 boundary_statuses = []
                 for boundary in continuity:
                     artifact_statuses = [entry["status"]
@@ -449,3 +539,4 @@ def compare_journey_complete_validated(
     # A chain of signed *local* observations cannot prove independently
     # operated remote transport; the journey global PASS stays unavailable.
     return result
+

@@ -23,7 +23,7 @@ def _boundary_key(event):
             event.get("contract_id"), event.get("contract_version"))
 
 
-def compare_journey(plan, handoffs, *, file_evidence=None):
+def compare_journey(plan, handoffs, *, file_evidence=None, _native_technical_contract_ids=()):
     """Check ordered, adjacent boundaries and continuity of artifact identity.
 
     Does not authenticate caller-supplied path evidence or history. Version
@@ -102,7 +102,17 @@ def compare_journey(plan, handoffs, *, file_evidence=None):
                                   and e.get("artifact_id") == aid
                                   and e.get("artifact_version_id") == new_v
                                   and e.get("step_id") == now.get("from_step")]
-                        if old_v not in parents or not events or not modification_permitted:
+                        if (len(contracts) == 1
+                                and contracts[0]["contract_id"] in _native_technical_contract_ids
+                                and parents == [old_v] and not events
+                                and not now_art.get("derived_from_artifact_ids")
+                                and not now_art.get("replaces_artifact_id")):
+                            issue = finding("UNVERIFIABLE", "UNKNOWN", aid,
+                                            "Native version transition needs observed instruction verification")
+                            issue.update(incoming_handoff_id=earlier["handoff_id"],
+                                         outgoing_handoff_id=now["handoff_id"])
+                            issues.append(issue)
+                        elif old_v not in parents or not events or not modification_permitted:
                             issues.append(finding("VERSION_ROLLBACK", "ALERT", aid,
                                                   "Version transition lacks applicable parent, event or policy"))
                         elif any(e.get("authorized_by_policy") is False for e in events):
@@ -158,3 +168,4 @@ def compare_journey(plan, handoffs, *, file_evidence=None):
                               explanation="Independent agent custody not established"))
     return {"run_id": plan.get("run_id"), "verdict": verdict,
             "handoffs": per_handoff, "findings": issues}
+

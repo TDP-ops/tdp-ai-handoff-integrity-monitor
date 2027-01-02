@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from .sender_adapter import observe_dispatch
 from .receiver_adapter import observe_arrival, observe_rejection
-from .receiver_evidence import (IDENTIFIER, _observe, instruction_commitment,
+from .receiver_evidence import (IDENTIFIER, MAX_BYTES, _observe, instruction_commitment,
                                 validate_instruction_commitment)
 from .validation import _validators
 
@@ -76,7 +76,8 @@ class TransferRun:
                  direct_observation=False, **metadata):
         steps = list(steps)
         run_id = _new_id("RUN") if run_id is None else run_id
-        if contracts is None:
+        generated_routes = contracts is None
+        if generated_routes:
             # Route context is a technical reference, not permission to modify X.
             if routes is None:
                 if metadata.get("journey_mode", "linear") != "linear":
@@ -112,6 +113,7 @@ class TransferRun:
             raise ValueError("Direct observation requires verifier-owned participant bindings")
         self._direct_observation = direct_observation
         self._plan = deepcopy(plan)
+        self._technical_contract_ids = frozenset(c["contract_id"] for c in contracts) if generated_routes else frozenset()
         self._participant_ids = deepcopy(participant_ids)
         self._instruction_observations = []
 
@@ -169,9 +171,10 @@ class TransferRun:
     @property
     def instruction_observations(self):
         """Detached snapshots; verifier trust is established at capture."""
-        return tuple(deepcopy(self._instruction_observations))
+        return tuple(deepcopy({k: v for k, v in record.items() if k != "_payload"})
+                     for record in self._instruction_observations)
 
-    def _record_instructions(self, report, direction, snapshot, *, manifest, file_path=None, rejection=None):
+    def _record_instructions(self, report, direction, snapshot, *, manifest, file_path=None, rejection=None, payload=None):
         body = report["body"]
         # Associate with the exact native transfer observed by the existing
         # capture, not merely the participant or artifact name.
@@ -190,6 +193,8 @@ class TransferRun:
             record["rejection"] = deepcopy(rejection)
         if file_path is not None:
             record["file_path"] = os.fspath(file_path)
+        if isinstance(payload, bytes) and len(payload) <= MAX_BYTES:
+            record["_payload"] = payload
         self._instruction_observations.append(record)
 
     def _received_manifest(self, sent, body, *, artifact=None, rule_ids=(),
@@ -229,7 +234,7 @@ class TransferRun:
             raise ValueError("Invalid native receiver manifest")
         return received
 
-    def verification_inputs(self, *, related_runs=(), participant_ids=None):
+    def verification_inputs(self, *, related_runs=(), participant_ids=None, _include_payloads=False):
         """Assemble verifier inputs directly from connected native observations.
 
         Expected participant identities come from verifier-side workflow bindings,
@@ -245,7 +250,8 @@ class TransferRun:
         grouped = {}
         for run in (self, *related_runs):
             if (not isinstance(run, TransferRun) or run._plan != self._plan
-                    or run.direct_observation != self.direct_observation):
+                    or run.direct_observation != self.direct_observation
+                    or run._technical_contract_ids != self._technical_contract_ids):
                 raise ValueError("Native run metadata mismatch")
             for record in run._instruction_observations:
                 manifest = record["manifest"]
@@ -294,9 +300,16 @@ class TransferRun:
         if self._plan.get("journey_mode", "linear") == "linear":
             order = {step: i for i, step in enumerate(self._plan["steps"])}
             handoffs.sort(key=lambda hop: order[hop["sent"]["from_step"]])
-        return dict(plan=deepcopy(self._plan), handoffs=handoffs,
+        result = dict(plan=deepcopy(self._plan), handoffs=handoffs,
                     sender_ids_by_handoff=sender_ids, receiver_ids_by_handoff=receiver_ids,
                     file_evidence=files, instruction_snapshots=snapshots)
+        if _include_payloads:
+            result["native_payloads"] = {hid: {
+                aid: {side: record["_payload"] for (side, key), record in records.items()
+                      if key == aid and "_payload" in record}
+                for _, aid in records} for hid, records in grouped.items()}
+            result["native_technical_contract_ids"] = self._technical_contract_ids
+        return result
 
     def _prepare(self, *, from_step, to_step, artifact, file_path,
                  contract_id=None, contract_version=None, rule_ids=(),
@@ -339,6 +352,9 @@ class TransferRun:
                                previous_artifact.get("size_bytes")):
                 artifact.setdefault("artifact_version_id",
                                     previous_artifact["artifact_version_id"])
+                for field in ("parent_version_ids", "derived_from_artifact_ids", "replaces_artifact_id"):
+                    if field in previous_artifact:
+                        artifact.setdefault(field, deepcopy(previous_artifact[field]))
             else:
                 artifact.setdefault("parent_version_ids",
                                     [previous_artifact["artifact_version_id"]])
@@ -407,7 +423,11 @@ class ObservedSender:
         direct = run._capture_mode(native["from_step"], self._identity)
         plan, sent, artifact_id, file_path, context = run._prepare(**native)
 
+        payload = None
+
         def dispatch(data, destination):
+            nonlocal payload
+            payload = data
             if destination != context["to_step"]:
                 raise ValueError("Destination mismatch")
             return self._send(data, context, *args, **kwargs)
@@ -417,7 +437,7 @@ class ObservedSender:
                                   instructions=instruction_commitment(instructions),
                                   _direct=direct, **self._identity)
         run._record_instructions(result["dispatch"], "sent", instructions,
-                                 manifest=sent, file_path=file_path)
+                                 manifest=sent, file_path=file_path, payload=payload)
         return result
 
 
@@ -471,7 +491,7 @@ class ObservedReceiver:
         manifest = run._received_manifest(sent, report["body"], **receipt)
         run._record_instructions(report, "received", instructions,
                                  manifest=manifest, file_path=receiver_file,
-                                 rejection=rejection)
+                                 rejection=rejection, payload=data)
         return data, report
 
 
