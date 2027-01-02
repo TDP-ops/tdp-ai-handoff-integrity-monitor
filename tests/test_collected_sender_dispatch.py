@@ -9,17 +9,22 @@ from handoff_monitor.sender_adapter import (
 
 class CollectedSenderDispatchTests(unittest.TestCase):
     def test_authenticated_outcomes(self):
-        for code, status in (
-            ("TRANSPORT_ACCEPTED", "VERIFIED"),
-            ("TRANSPORT_REJECTED", "ALERT"),
-            ("DISPATCH_OUTCOME_UNKNOWN", "UNKNOWN"),
-        ):
-            with self.subTest(code=code):
-                check = {"status": "VERIFIED_SIGNATURE", "code": code}
-                result = classify_collected_dispatch(check)
-                self.assertEqual(result["status"], status)
-                self.assertEqual(result["authentication_status"], "VERIFIED_SIGNATURE")
-                self.assertEqual(result["scope"], "authenticated_sender_dispatch_only")
+        measurement = {"content_sha256": "a" * 64, "size_bytes": 10}
+        for authentication in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION"):
+            for code in ("TRANSPORT_ACCEPTED", "TRANSPORT_REJECTED", "DISPATCH_OUTCOME_UNKNOWN"):
+                for body, status in (
+                    (dict(measurement), "UNKNOWN"),
+                    (dict(measurement, egress=dict(measurement)), "VERIFIED"),
+                    (dict(measurement, egress=dict(measurement, size_bytes=9)), "ALERT"),
+                ):
+                    with self.subTest(authentication=authentication, code=code, status=status):
+                        check = {"status": authentication, "code": code,
+                                 "dispatch": {"body": body}}
+                        result = classify_collected_dispatch(check)
+                        self.assertEqual(result["status"], status)
+                        self.assertEqual(result["authentication_status"], authentication)
+                        self.assertEqual(result["transport_report"], code)
+                        self.assertEqual(result["scope"], "authenticated_sender_dispatch_only")
 
     def test_unverified_outcomes_cannot_be_upgraded(self):
         for status in ("UNKNOWN", "ALERT"):

@@ -466,6 +466,14 @@ def read_collected_rejection_check(*, registry, arrival, expected_sender_id,
 def correlate_collected_transfer_checks(checks):
     """Correlate independently authenticated, context-bound reports."""
     dispatch, arrival = checks["dispatch"], checks["arrival"]
+    if dispatch["status"] == "VERIFIED":
+        from .sender_adapter import classify_collected_dispatch
+        dispatch = classify_collected_dispatch({
+            **dispatch,
+            "status": dispatch.get("authentication_status"),
+            "code": dispatch.get("transport_report", dispatch.get("code")),
+        })
+        checks = dict(checks, dispatch=dispatch)
 
     def result(status, code):
         return {"status": status, "code": code, "checks": checks,

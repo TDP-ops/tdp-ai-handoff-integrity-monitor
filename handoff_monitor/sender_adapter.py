@@ -241,13 +241,23 @@ def classify_collected_dispatch(check):
                     "DISPATCH_OUTCOME_UNKNOWN"):
         return {"status": "ALERT", "reason": "invalid_authenticated_dispatch_outcome",
                 "dispatch_status": "INVALID_EVIDENCE"}
-    body = check.get("dispatch", {}).get("body", {})
-    egress = body.get("egress")
     result = {**check, "authentication_status": status,
               "transport_report": code, "scope": "authenticated_sender_dispatch_only"}
-    if egress is not None:
-        if (egress["content_sha256"], egress["size_bytes"]) != (
-                body["content_sha256"], body["size_bytes"]):
+    report = check.get("dispatch", {})
+    body = report.get("body", {}) if isinstance(report, dict) else None
+    if not isinstance(body, dict):
+        return {**result, "status": "ALERT", "dispatch_status": "INVALID_EVIDENCE",
+                "reason": "invalid_dispatch_egress_measurement"}
+    if "egress" in body:
+        egress = body["egress"]
+        source = {key: body.get(key) for key in ("content_sha256", "size_bytes")}
+        try:
+            validate_egress_measurement(egress)
+            validate_egress_measurement(source)
+        except ValueError:
+            return {**result, "status": "ALERT", "dispatch_status": "INVALID_EVIDENCE",
+                    "reason": "invalid_dispatch_egress_measurement"}
+        if egress != source:
             return {**result, "status": "ALERT", "dispatch_status": "EGRESS_MISMATCH",
                     "reason": "dispatch_bytes_mismatch"}
         return {**result, "status": "VERIFIED", "dispatch_status": "EGRESS_OBSERVED",

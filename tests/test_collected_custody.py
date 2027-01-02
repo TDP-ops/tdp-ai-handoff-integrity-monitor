@@ -14,8 +14,11 @@ class CollectedCustodyTests(unittest.TestCase):
         body = dict(context, content_sha256="a" * 64, size_bytes=10)
         return {
             "dispatch": {"status": "VERIFIED", "authentication_status": "VERIFIED_SIGNATURE",
-                         "dispatch_status": "TRANSPORT_ACCEPTED",
-                         "dispatch": {"body": dict(body)}},
+                         "dispatch_status": "EGRESS_OBSERVED",
+                         "transport_report": "TRANSPORT_ACCEPTED",
+                         "dispatch": {"body": dict(body, egress={
+                             "content_sha256": body["content_sha256"],
+                             "size_bytes": body["size_bytes"]})}},
             "arrival": {"status": "VERIFIED", "authentication_status": "VERIFIED_SIGNATURE",
                         "arrival_status": "ARRIVAL_OBSERVED", "code": "ARRIVAL_OBSERVED",
                         "arrival": {"body": dict(body)}},
@@ -48,11 +51,36 @@ class CollectedCustodyTests(unittest.TestCase):
         self.assertEqual(correlate_collected_transfer_checks(checks)["code"],
                          "TRANSFER_EVIDENCE_INCOMPLETE")
 
-    def test_rejection_conflicts_with_arrival(self):
+    def test_transport_denial_does_not_override_observations(self):
         checks = self.pair()
-        checks["dispatch"].update(status="ALERT", dispatch_status="TRANSPORT_REJECTED")
+        checks["dispatch"]["transport_report"] = "TRANSPORT_REJECTED"
         self.assertEqual(correlate_collected_transfer_checks(checks)["code"],
-                         "TRANSFER_EVIDENCE_CONFLICT")
+                         "MATCHING_COLLECTED_TRANSFER_OBSERVATIONS")
+
+    def test_claimed_verified_without_egress_is_unconfirmed(self):
+        checks = self.pair()
+        del checks["dispatch"]["dispatch"]["body"]["egress"]
+        result = correlate_collected_transfer_checks(checks)
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["code"], "DISPATCH_UNCONFIRMED")
+        self.assertEqual(result["unconfirmed_stages"], ["dispatch"])
+        self.assertEqual(result["stage_reasons"]["dispatch"], "dispatch_egress_unobserved")
+
+    def test_invalid_egress_cannot_correlate(self):
+        for invalid in (None, {}, {"content_sha256": "invalid", "size_bytes": 10}):
+            with self.subTest(egress=invalid):
+                checks = self.pair()
+                checks["dispatch"]["dispatch"]["body"]["egress"] = invalid
+                result = correlate_collected_transfer_checks(checks)
+                self.assertEqual(result["status"], "ALERT")
+                self.assertEqual(result["code"], "TRANSFER_EVIDENCE_INVALID")
+
+    def test_matching_egress_and_arrival_cannot_hide_source_mismatch(self):
+        checks = self.pair()
+        checks["dispatch"]["dispatch"]["body"]["content_sha256"] = "b" * 64
+        result = correlate_collected_transfer_checks(checks)
+        self.assertEqual(result["status"], "ALERT")
+        self.assertEqual(result["code"], "TRANSFER_BYTES_MISMATCH")
 
     def test_authenticated_mismatch_preserves_reason(self):
         checks = self.pair()
