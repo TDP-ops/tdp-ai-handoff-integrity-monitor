@@ -1,4 +1,5 @@
-"""Independent TXT removal comparison using original line locators."""
+"""Independent TXT line change comparison using original line locators."""
+from difflib import SequenceMatcher
 from .text_structure import LINE_LOCATOR, MAX_TEXT_BYTES
 
 
@@ -10,6 +11,50 @@ def _lines(raw):
     return [
         part + b"\n" for part in raw.split(b"\n")[:-1]
     ] + ([raw.rsplit(b"\n", 1)[-1]] if raw and not raw.endswith(b"\n") else [])
+
+
+def _compare_line_changes(left, right):
+    """Describe changes in original and resulting line coordinates.
+
+    Equal lines anchor the comparison. A replacement block retains both
+    ranges, including unequal lengths, without inventing individual edits.
+    This describes observed differences; it does not authorize changes.
+    """
+    start = 0
+    while start < min(len(left), len(right)) and left[start] == right[start]:
+        start += 1
+    end_left, end_right = len(left), len(right)
+    while (end_left > start and end_right > start
+           and left[end_left - 1] == right[end_right - 1]):
+        end_left -= 1
+        end_right -= 1
+    original = left[start:end_left]
+    resulting = right[start:end_right]
+    if len(original) * len(resulting) > 1000000:
+        return {"status": "UNKNOWN", "code": "TEXT_ALIGNMENT_LIMIT"}
+    operations = {"delete": "remove", "replace": "replace", "insert": "add"}
+    changes = []
+    for tag, i, j, k, l in SequenceMatcher(
+            None, original, resulting, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        changes.append({
+            "operation": operations[tag],
+            "before_start": start + i + 1,
+            "before_count": j - i,
+            "after_start": start + k + 1,
+            "after_count": l - k,
+        })
+    return {"status": "COMPARED", "changes": changes}
+
+
+def compare_text_changes(*, before, after):
+    """Observe removals, replacements and additions in a single comparison."""
+    try:
+        left, right = _lines(before), _lines(after)
+    except (ValueError, UnicodeError, TypeError, AttributeError):
+        return {"status": "UNKNOWN", "code": "TEXT_CONTENT_NOT_COMPARABLE"}
+    return _compare_line_changes(left, right)
 
 
 def compare_text_removals(*, before, after, required, permitted, protected=()):
@@ -63,10 +108,17 @@ def compare_text_removals(*, before, after, required, permitted, protected=()):
             break
     count, witness = states.get(len(right), (0, ()))
     if count != 1:
-        return {"status": "UNKNOWN" if count > 1 else "ALERT",
-                "code": "TEXT_REMOVAL_IDENTITY_AMBIGUOUS" if count > 1
-                        else "TEXT_NON_REMOVAL_CHANGE",
-                "removed": [], "scope": "exact_remaining_utf8_bytes"}
+        result = {"status": "UNKNOWN" if count > 1 else "ALERT",
+                  "code": "TEXT_REMOVAL_IDENTITY_AMBIGUOUS" if count > 1
+                          else "TEXT_NON_REMOVAL_CHANGE",
+                  "removed": [], "scope": "exact_remaining_utf8_bytes"}
+        if count == 0:
+            comparison = _compare_line_changes(left, right)
+            if comparison["status"] == "COMPARED":
+                result["changes"] = comparison["changes"]
+            else:
+                result["change_comparison"] = comparison
+        return result
     observed = set(witness)
     missing = mandatory - observed
     unauthorized = observed - mandatory - optional
