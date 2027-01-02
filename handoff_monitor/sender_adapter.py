@@ -223,7 +223,7 @@ def verify_collected_dispatch(*, plan, sent, artifact_id, sender_id, registry):
 def classify_collected_dispatch(check):
     """Translate authenticated dispatch outcomes into scoped sender results.
 
-    A transport acceptance is not proof of arrival or independent custody.
+    Transport reports are diagnostics, not proof of egress or arrival.
     Preserve the original verification result and signed evidence.
     """
     if not isinstance(check, dict):
@@ -252,8 +252,6 @@ def classify_collected_dispatch(check):
                     "reason": "dispatch_bytes_mismatch"}
         return {**result, "status": "VERIFIED", "dispatch_status": "EGRESS_OBSERVED",
                 "reason": "EGRESS_OBSERVED"}
-    if code == "TRANSPORT_REJECTED":
-        return {**result, "status": "ALERT", "dispatch_status": code, "reason": code}
     return {**result, "status": "UNKNOWN", "dispatch_status": "UNCONFIRMED",
             "reason": "dispatch_egress_unobserved"}
 

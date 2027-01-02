@@ -365,15 +365,10 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
             observed = arrival["status"] == "VERIFIED_SIGNATURE" and arrival.get("code") == "ARRIVAL_OBSERVED"
             from .sender_adapter import classify_collected_dispatch
             dispatch_result = classify_collected_dispatch({**dispatch, "dispatch": bundle.get("dispatch") or {}})
-            rejected = dispatch_result.get("dispatch_status") == "TRANSPORT_REJECTED"
             dispatch["egress_status"] = dispatch_result.get("dispatch_status")
             dispatch["egress_reason"] = dispatch_result.get("reason")
             if dispatch_result.get("reason") == "dispatch_bytes_mismatch":
                 status, code = "ALERT", "TRANSFER_BYTES_MISMATCH"
-            elif observed and rejected:
-                status, code = "ALERT", "TRANSFER_EVIDENCE_CONFLICT"
-            elif rejected:
-                status, code = "ALERT", "TRANSPORT_REJECTED"
             elif arrival["status"] == "VERIFIED_SIGNATURE" and arrival.get("code") == "ARRIVAL_REJECTED":
                 status, code = "ALERT", "ARRIVAL_REJECTED"
             elif all(s == "VERIFIED_SIGNATURE" for s in statuses):
@@ -480,21 +475,12 @@ def correlate_collected_transfer_checks(checks):
                 "stage_reasons": {name: check.get("reason")
                                   for name, check in checks.items()}}
 
-    dcode = dispatch.get("dispatch_status")
     acode = arrival.get("arrival_status")
-    d_authenticated = dispatch.get("authentication_status") in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION")
     a_authenticated = arrival.get("authentication_status") in ("VERIFIED_SIGNATURE", "VERIFIED_DIRECT_OBSERVATION")
-    # An authenticated observed arrival can contradict rejection even when
-    # the received bytes fail the expected measurement comparison.
     observed = (a_authenticated and arrival.get("code") == "ARRIVAL_OBSERVED")
-    rejected = d_authenticated and dcode == "TRANSPORT_REJECTED"
-    if rejected and observed:
-        return result("ALERT", "TRANSFER_EVIDENCE_CONFLICT")
     if (arrival.get("reason") == "arrival_bytes_mismatch"
             or dispatch.get("reason") == "dispatch_bytes_mismatch"):
         return result("ALERT", "TRANSFER_BYTES_MISMATCH")
-    if rejected:
-        return result("ALERT", "TRANSPORT_REJECTED")
     if a_authenticated and acode == "ARRIVAL_REJECTED":
         return result("ALERT", "ARRIVAL_REJECTED")
     if dispatch["status"] == "ALERT" or arrival["status"] == "ALERT":

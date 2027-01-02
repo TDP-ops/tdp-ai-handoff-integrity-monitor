@@ -798,14 +798,6 @@ class ReceiverTrustRegistry:
             if not missing:
                 dispatch = evidence["dispatch"]["body"]
                 arrival = evidence["arrival"]["body"]
-                if dispatch["code"] == "TRANSPORT_REJECTED" and arrival["code"] == "ARRIVAL_OBSERVED":
-                    return {"status": "ALERT", "reason": "transfer_outcome_conflict",
-                            "evidence": evidence, "checks": checks}
-                if arrival["code"] == "ARRIVAL_OBSERVED" and (
-                        dispatch["content_sha256"], dispatch["size_bytes"]) != (
-                        arrival["content_sha256"], arrival["size_bytes"]):
-                    return {"status": "ALERT", "reason": "transfer_bytes_mismatch",
-                            "evidence": evidence, "checks": checks}
             result = {"status": "UNKNOWN" if missing else "PAIR_AVAILABLE",
                       "reason": "pending_evidence_incomplete" if missing else "pending_pair_available",
                       "missing": missing, "evidence": evidence, "checks": checks}
