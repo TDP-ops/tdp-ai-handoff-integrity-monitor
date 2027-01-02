@@ -82,13 +82,13 @@ def compare_journey_validated(plan, handoffs, *, file_evidence=None):
 
 
 def observe_dispatch(*, plan, sent, artifact_id, file_path,
-                     sender_id, key_id, private_key, dispatch):
-    """Public sender boundary: invoke the configured transport and sign its outcome."""
+                     sender_id, key_id, private_key, dispatch, observe_egress=None):
+    """Public sender boundary: observe outgoing transport bytes separately from its report."""
     from .sender_adapter import observe_dispatch as observe
     return observe(
         plan=plan, sent=sent, artifact_id=artifact_id, file_path=file_path,
         sender_id=sender_id, key_id=key_id, private_key=private_key,
-        dispatch=dispatch)
+        dispatch=dispatch, observe_egress=observe_egress)
 
 
 def observe_arrival(*, plan, sent, artifact_id, receiver_id, key_id,

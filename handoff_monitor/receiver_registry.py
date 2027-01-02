@@ -357,7 +357,7 @@ class ReceiverTrustRegistry:
         """Authenticate and atomically record a contextual transfer observation."""
         from .receiver_evidence import (IDENTIFIER, DIGEST, MAX_BYTES, _crypto,
                                         validate_instruction_commitment)
-        from .sender_adapter import DOMAIN, DISPATCH_DOMAIN
+        from .sender_adapter import DOMAIN, DISPATCH_DOMAIN, validate_egress_measurement
         from .receiver_adapter import ARRIVAL_DOMAIN, REJECTION_DOMAIN
 
         configs = {
@@ -408,6 +408,9 @@ class ReceiverTrustRegistry:
                     and isinstance(body, dict) and "instructions" in body):
                 validate_instruction_commitment(body["instructions"])
                 fields.add("instructions")
+            if stage == "sender_dispatch" and isinstance(body, dict) and "egress" in body:
+                validate_egress_measurement(body["egress"])
+                fields.add("egress")
             if not isinstance(body, dict) or set(body) != fields:
                 raise ValueError("Invalid fields")
             if body["stage"] != stage or body["version"] != version:
@@ -415,7 +418,7 @@ class ReceiverTrustRegistry:
             if codes and body["code"] not in codes:
                 raise ValueError("Invalid outcome")
             for name in fields - {"version", "stage", "code", "attempt_number",
-                                  "retry_of_handoff_id", "content_sha256", "size_bytes", "reason", "instructions"}:
+                                  "retry_of_handoff_id", "content_sha256", "size_bytes", "reason", "instructions", "egress"}:
                 if not isinstance(body[name], str) or not IDENTIFIER.fullmatch(body[name]):
                     raise ValueError("Invalid identifier")
             retry = body["retry_of_handoff_id"]
@@ -1002,3 +1005,4 @@ class ReceiverTrustRegistry:
             return {**check, "arrival": report, "source_id": source_id}
         except (sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError):
             return {"status": "UNKNOWN", "reason": "pending_registry_unavailable"}
+

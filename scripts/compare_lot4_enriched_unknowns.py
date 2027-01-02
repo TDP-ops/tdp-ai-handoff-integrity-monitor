@@ -147,7 +147,7 @@ def prepare_authenticated_replay(plan, handoffs, transfers, folder, *, after_han
                 dispatch = observe_dispatch(
                     plan=plan, sent=sent, artifact_id=aid, file_path=source,
                     sender_id=sender_id, key_id=sender_key_id, private_key=sender_key,
-                    dispatch=send)
+                    dispatch=send, observe_egress=lambda: buffer[0] if buffer else None)
                 reject = (rejection_callbacks or {}).get((hid, aid))
                 rejection = None
                 if reject is None:
@@ -352,3 +352,4 @@ def measure_historical_unknown_replay(rows):
             "accuracy, or a full 155-case enhanced run.",
         ],
     }
+

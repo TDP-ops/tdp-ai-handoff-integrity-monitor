@@ -84,13 +84,15 @@ DISPATCH_DOMAIN = b"TDP-AI-HANDOFF-SENDER-DISPATCH-V1\x00"
 
 
 def observe_dispatch(*, plan, sent, artifact_id, file_path,
-                     sender_id, key_id, private_key, dispatch, instructions=None, _direct=False):
+                     sender_id, key_id, private_key, dispatch, instructions=None, _direct=False, observe_egress=None):
     """Observe a transport operation on the exact measured artifact bytes.
 
     The trusted transport adapter receives immutable bytes and the intended
     destination. It returns True only on confirmed transport acceptance,
     False on explicit rejection, or None when acceptance is indeterminate.
-    Acceptance is not evidence of receipt by the destination.
+    Acceptance is not evidence of egress or receipt. The verifier-owned
+    observer reads the actual outgoing transport record, independently of
+    the dispatch callback, and never receives the prepared payload.
     """
     import hashlib
 
@@ -99,6 +101,8 @@ def observe_dispatch(*, plan, sent, artifact_id, file_path,
         instructions = dict(instructions)
     if not callable(dispatch):
         raise TypeError("Dispatch adapter must be callable")
+    if observe_egress is not None and not callable(observe_egress):
+        raise TypeError("Egress observer must be callable")
     observation = observe_and_sign(
         plan=plan, sent=sent, artifact_id=artifact_id, file_path=file_path,
         sender_id=sender_id, key_id=key_id, private_key=private_key, _direct=_direct)
@@ -123,6 +127,18 @@ def observe_dispatch(*, plan, sent, artifact_id, file_path,
             code = "TRANSPORT_REJECTED"
         else:
             code = "DISPATCH_OUTCOME_UNKNOWN"
+    # A report can be wrong, including when a transport raises after writing.
+    # Measure the actual transport record separately, even on an exception.
+    egress = None
+    if observe_egress is not None:
+        try:
+            emitted = observe_egress()
+            from .receiver_evidence import MAX_BYTES
+            if isinstance(emitted, bytes) and len(emitted) <= MAX_BYTES:
+                egress = {"content_sha256": hashlib.sha256(emitted).hexdigest(),
+                          "size_bytes": len(emitted)}
+        except Exception:
+            pass
     body = dict(source)
     body.update(
         version="tdp-sender-dispatch-v1",
@@ -130,6 +146,8 @@ def observe_dispatch(*, plan, sent, artifact_id, file_path,
         dispatch_id="DSP-" + secrets.token_hex(16),
         code=code,
     )
+    if egress is not None:
+        body["egress"] = egress
     if instructions is not None:
         body["instructions"] = dict(instructions)
     if _direct:
@@ -219,16 +237,33 @@ def classify_collected_dispatch(check):
         return {"status": "UNKNOWN", "reason": "unexpected_dispatch_verification_status",
                 "dispatch_status": "UNCONFIRMED"}
     code = check.get("code")
-    outcomes = {
-        "TRANSPORT_ACCEPTED": ("VERIFIED", "TRANSPORT_ACCEPTED"),
-        "TRANSPORT_REJECTED": ("ALERT", "TRANSPORT_REJECTED"),
-        "DISPATCH_OUTCOME_UNKNOWN": ("UNKNOWN", "DISPATCH_OUTCOME_UNKNOWN"),
-    }
-    if not isinstance(code, str) or code not in outcomes:
+    if code not in ("TRANSPORT_ACCEPTED", "TRANSPORT_REJECTED",
+                    "DISPATCH_OUTCOME_UNKNOWN"):
         return {"status": "ALERT", "reason": "invalid_authenticated_dispatch_outcome",
                 "dispatch_status": "INVALID_EVIDENCE"}
-    verdict, dispatch_status = outcomes[code]
-    return {**check, "status": verdict, "authentication_status": status,
-            "dispatch_status": dispatch_status, "reason": code,
-            "scope": "authenticated_sender_dispatch_only"}
+    body = check.get("dispatch", {}).get("body", {})
+    egress = body.get("egress")
+    result = {**check, "authentication_status": status,
+              "transport_report": code, "scope": "authenticated_sender_dispatch_only"}
+    if egress is not None:
+        if (egress["content_sha256"], egress["size_bytes"]) != (
+                body["content_sha256"], body["size_bytes"]):
+            return {**result, "status": "ALERT", "dispatch_status": "EGRESS_MISMATCH",
+                    "reason": "dispatch_bytes_mismatch"}
+        return {**result, "status": "VERIFIED", "dispatch_status": "EGRESS_OBSERVED",
+                "reason": "EGRESS_OBSERVED"}
+    if code == "TRANSPORT_REJECTED":
+        return {**result, "status": "ALERT", "dispatch_status": code, "reason": code}
+    return {**result, "status": "UNKNOWN", "dispatch_status": "UNCONFIRMED",
+            "reason": "dispatch_egress_unobserved"}
 
+
+def validate_egress_measurement(value):
+    """Validate the measurement embedded in an authenticated dispatch."""
+    from .receiver_evidence import DIGEST, MAX_BYTES
+    if (not isinstance(value, dict) or set(value) != {"content_sha256", "size_bytes"}
+            or not isinstance(value["content_sha256"], str)
+            or not DIGEST.fullmatch(value["content_sha256"])
+            or type(value["size_bytes"]) is not int
+            or not 0 <= value["size_bytes"] <= MAX_BYTES):
+        raise ValueError("Invalid egress measurement")

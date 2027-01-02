@@ -363,8 +363,14 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
             dispatch = checks["dispatch"]
             arrival = checks["arrival"]
             observed = arrival["status"] == "VERIFIED_SIGNATURE" and arrival.get("code") == "ARRIVAL_OBSERVED"
-            rejected = dispatch["status"] == "VERIFIED_SIGNATURE" and dispatch.get("code") == "TRANSPORT_REJECTED"
-            if observed and rejected:
+            from .sender_adapter import classify_collected_dispatch
+            dispatch_result = classify_collected_dispatch({**dispatch, "dispatch": bundle.get("dispatch") or {}})
+            rejected = dispatch_result.get("dispatch_status") == "TRANSPORT_REJECTED"
+            dispatch["egress_status"] = dispatch_result.get("dispatch_status")
+            dispatch["egress_reason"] = dispatch_result.get("reason")
+            if dispatch_result.get("reason") == "dispatch_bytes_mismatch":
+                status, code = "ALERT", "TRANSFER_BYTES_MISMATCH"
+            elif observed and rejected:
                 status, code = "ALERT", "TRANSFER_EVIDENCE_CONFLICT"
             elif rejected:
                 status, code = "ALERT", "TRANSPORT_REJECTED"
@@ -379,7 +385,9 @@ def compare_transfer_evidence(plan, sent, *, registry, evidence_by_artifact,
                 elif observed and (b["content_sha256"], b["size_bytes"]) != (
                         a["content_sha256"], a["size_bytes"]):
                     status, code = "ALERT", "TRANSFER_BYTES_MISMATCH"
-                elif observed and dispatch.get("code") == "TRANSPORT_ACCEPTED":
+                elif observed and dispatch_result["status"] == "VERIFIED" and (
+                        d["egress"]["content_sha256"], d["egress"]["size_bytes"]) == (
+                        b["content_sha256"], b["size_bytes"]):
                     status, code = "VERIFIED", "MATCHING_TRANSFER_OBSERVATIONS"
                 else:
                     status, code = "UNKNOWN", "TRANSFER_OUTCOME_UNCONFIRMED"
@@ -482,7 +490,8 @@ def correlate_collected_transfer_checks(checks):
     rejected = d_authenticated and dcode == "TRANSPORT_REJECTED"
     if rejected and observed:
         return result("ALERT", "TRANSFER_EVIDENCE_CONFLICT")
-    if arrival.get("reason") == "arrival_bytes_mismatch":
+    if (arrival.get("reason") == "arrival_bytes_mismatch"
+            or dispatch.get("reason") == "dispatch_bytes_mismatch"):
         return result("ALERT", "TRANSFER_BYTES_MISMATCH")
     if rejected:
         return result("ALERT", "TRANSPORT_REJECTED")
@@ -511,7 +520,7 @@ def correlate_collected_transfer_checks(checks):
     from .transport_adapter import TRANSFER_EVENT_CONTEXT_FIELDS
     if any(a[k] != b[k] for k in TRANSFER_EVENT_CONTEXT_FIELDS):
         return result("ALERT", "TRANSFER_CONTEXT_MISMATCH")
-    if (a["content_sha256"], a["size_bytes"]) != (b["content_sha256"], b["size_bytes"]):
+    if (a["egress"]["content_sha256"], a["egress"]["size_bytes"]) != (b["content_sha256"], b["size_bytes"]):
         return result("ALERT", "TRANSFER_BYTES_MISMATCH")
     return result("VERIFIED", "MATCHING_COLLECTED_TRANSFER_OBSERVATIONS")
 

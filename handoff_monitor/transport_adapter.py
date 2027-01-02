@@ -16,7 +16,7 @@ from pathlib import Path
 from types import MappingProxyType
 from uuid import uuid4
 
-from .sender_adapter import observe_dispatch
+from .sender_adapter import observe_dispatch, validate_egress_measurement
 from .receiver_adapter import observe_arrival, observe_rejection
 from .receiver_evidence import (IDENTIFIER, MAX_BYTES, _observe, instruction_commitment,
                                 validate_instruction_commitment)
@@ -405,9 +405,15 @@ class TransferRun:
 class ObservedSender:
     """Bind the native sender once; capture the actual transfer and instructions."""
 
-    def __init__(self, *, send, sender_id, resolve, key_id=None, private_key=None):
+    def __init__(self, *, send, sender_id, resolve, key_id=None, private_key=None,
+                 observe_egress=None):
         if not callable(send) or not callable(resolve):
             raise TypeError("Send operation and native resolver must be callable")
+        if observe_egress is not None and (not callable(observe_egress) or observe_egress is send):
+            raise TypeError("Bind a separate verifier-owned transport observer")
+        # Bound once by the trusted host, not obtained from native declarations.
+        # The observer reads emitted bytes from the transport for this transfer.
+        self._observe_egress = observe_egress
         self._send = send
         self._resolve = resolve
         self._identity = dict(sender_id=sender_id, key_id=key_id,
@@ -435,6 +441,8 @@ class ObservedSender:
         result = observe_dispatch(plan=plan, sent=sent, artifact_id=artifact_id,
                                   file_path=file_path, dispatch=dispatch,
                                   instructions=instruction_commitment(instructions),
+                                  observe_egress=(lambda: self._observe_egress(context))
+                                  if self._observe_egress is not None else None,
                                   _direct=direct, **self._identity)
         run._record_instructions(result["dispatch"], "sent", instructions,
                                  manifest=sent, file_path=file_path, payload=payload)
@@ -1027,12 +1035,15 @@ def _validate_transfer_candidate(candidate, record, body, stage):
     if stage in ("sender_dispatch", "receiver_arrival") and "instructions" in body:
         validate_instruction_commitment(body["instructions"])
         fields = set(fields) | {"instructions"}
+    if stage == "sender_dispatch" and "egress" in body:
+        validate_egress_measurement(body["egress"])
+        fields = set(fields) | {"egress"}
     if set(body) != fields or body["version"] != versions[stage]:
         raise ValueError("Invalid native transfer fields or version")
     if body["code"] not in codes[stage]:
         raise ValueError("Invalid transfer outcome")
     excluded = {"version", "stage", "code", "attempt_number",
-                "retry_of_handoff_id", "content_sha256", "size_bytes", "reason", "instructions"}
+                "retry_of_handoff_id", "content_sha256", "size_bytes", "reason", "instructions", "egress"}
     for field in fields - excluded:
         if not isinstance(body[field], str) or not IDENTIFIER.fullmatch(body[field]):
             raise ValueError("Invalid transfer identifier: " + field)

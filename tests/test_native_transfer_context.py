@@ -51,6 +51,7 @@ class NativeTransferContextTests(unittest.TestCase):
                 return True
 
             sender = ObservedSender(send=dispatch, sender_id="S", key_id="KS",
+                                    observe_egress=lambda context: wire[context["to_step"]][0],
                                     private_key=Ed25519PrivateKey.generate(),
                                     resolve=lambda request: dict(run=run, **request))
             receiver = ObservedReceiver(
@@ -116,6 +117,7 @@ class NativeTransferContextTests(unittest.TestCase):
             def sender(run):
                 return ObservedSender(
                     send=dispatch, sender_id="S", key_id="KS",
+                    observe_egress=lambda context: wire[context["to_step"]]["data"],
                     private_key=sender_key,
                     resolve=lambda request: dict(run=run, **request))
 
@@ -281,6 +283,7 @@ class NativeTransferContextTests(unittest.TestCase):
                     return True
 
                 sender = ObservedSender(send=send, sender_id="S",
+                    observe_egress=lambda context: wire.get("data"),
                     resolve=lambda request: dict(run=run, **request))
                 receiver = ObservedReceiver(receive=lambda context, message: message["data"],
                     receiver_id="R", resolve=lambda message: dict(run=run,
@@ -376,7 +379,7 @@ class NativeTransferContextTests(unittest.TestCase):
                         dest.write_bytes(data)
                         return True
 
-                    sender = ObservedSender(send=send, sender_id=a, resolve=lambda: dict(
+                    sender = ObservedSender(send=send, sender_id=a, observe_egress=lambda context: wire.get("data"), resolve=lambda: dict(
                         run=run, from_step=a, to_step=b, artifact={"kind": "json"},
                         file_path=source, prior_transfer=previous, instructions=directive),
                         **keys.get(a, {}))
@@ -428,7 +431,7 @@ class NativeTransferContextTests(unittest.TestCase):
                     wire.update(data=data, transfer=context["transfer"])
                     return True
 
-                ObservedSender(send=send, sender_id=a, resolve=lambda: dict(
+                ObservedSender(send=send, sender_id=a, observe_egress=lambda context: wire.get("data"), resolve=lambda: dict(
                     run=run, from_step=a, to_step=b, artifact={"kind": "json", "required": True},
                     file_path=source, prior_transfer=previous.get(a),
                     instructions=directive)).send()
@@ -478,6 +481,7 @@ class NativeTransferContextTests(unittest.TestCase):
                 return True
 
             sender = ObservedSender(send=send, sender_id="S", key_id="KS",
+                observe_egress=lambda context: wire.get("data"),
                 private_key=sender_key, resolve=lambda request: dict(run=run_a, **request))
             receiver = ObservedReceiver(receive=lambda context, message: message["data"],
                 receiver_id="R", key_id="KR", private_key=receiver_key,
@@ -650,6 +654,39 @@ class NativeTransferContextTests(unittest.TestCase):
                     observed = run_b.instruction_observations[0]["manifest"]["artifacts"][0]
                     self.assertEqual(observed["observation"]["access"], "unavailable")
                     self.assertNotIn("content_sha256", observed)
+
+    def test_egress_is_measured_not_reported(self):
+        from handoff_monitor.sender_adapter import verify_collected_dispatch
+        from handoff_monitor.custody import read_collected_transfer_checks, correlate_collected_transfer_checks
+        for emitted, claim, expected in (
+                (None, True, "UNKNOWN"), (b"actual", None, "VERIFIED"),
+                (b"wrong", True, "ALERT"), (b"actual", False, "VERIFIED")):
+            with self.subTest(emitted=emitted, claim=claim), tempfile.TemporaryDirectory() as directory:
+                run = TransferRun(steps=["A", "B"], participant_ids={"A": "S", "B": "R"},
+                                  direct_observation=True)
+                path = Path(directory) / "source"
+                channel = Path(directory) / "outgoing"
+                path.write_bytes(b"actual")
+                def send(data, context):
+                    if emitted is not None:
+                        channel.write_bytes(emitted)
+                    return claim
+                sender = ObservedSender(send=send, sender_id="S",
+                    observe_egress=lambda context: channel.read_bytes() if channel.exists() else None,
+                    resolve=lambda: dict(run=run, from_step="A", to_step="B", file_path=path,
+                                         artifact={"kind": "other"}, instructions=b"unchanged"))
+                report = sender.send()["dispatch"]["body"]
+                sent = run.instruction_observations[0]["manifest"]
+                args = dict(plan=run._plan, sent=sent, artifact_id=report["artifact_id"], registry=run)
+                check = verify_collected_dispatch(**args, sender_id="S")
+                self.assertEqual(check["status"], expected)
+                self.assertEqual("egress" in report, emitted is not None)
+                self.assertEqual(run.instruction_observations[0]["content"], b"unchanged")
+                if emitted == b"actual":
+                    checks = read_collected_transfer_checks(**args, expected_sender_id="S",
+                                                           expected_receiver_id="R")
+                    self.assertEqual(correlate_collected_transfer_checks(checks)["code"],
+                                     "ARRIVAL_UNCONFIRMED")
 
     def test_does_not_invent_contract(self):
         run = TransferRun(steps=["A", "B"], contracts=[], critical_rule_ids=[])
