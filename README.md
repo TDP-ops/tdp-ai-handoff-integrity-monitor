@@ -83,9 +83,8 @@ The planned development sequence is:
 ## Native workflow observation
 
 The native Python integration uses `TransferRun`, `ObservedSender` and
-`ObservedReceiver` from `handoff_monitor.transport_adapter`. It captures
-instructions independently at the sending and receiving boundaries and
-associates them with the existing artifact and transfer evidence. The
+`ObservedReceiver` from `handoff_monitor.transport_adapter`. It observes outgoing and incoming artifact bytes through host-bound transport
+adapters and captures instructions independently at both boundaries. The
 integration does not require operators to prepare plan or manifest JSON
 files manually; validated internal manifests remain part of the engine.
 
@@ -93,6 +92,12 @@ files manually; validated internal manifests remain part of the engine.
   verifier-side participant identities. Generated route references and
   observed version identities do not authorize transformations.
 - Each boundary binds its own native resolver and transport callback.
+  The sender also binds a separate verifier-owned `observe_egress(context)`
+  callback that reads the actual outgoing transport record for that transfer.
+  It returns observed bytes, not prepared input or a delivery confirmation.
+  The monitor compares their SHA-256 digest and size with the source and
+  received bytes. Missing outgoing evidence leaves dispatch unconfirmed;
+  mismatching bytes trigger an alert.
   Instruction snapshots distinguish observed content (including empty
   content), explicitly observed absence, and unavailable observations.
 - Instruction fingerprints are included in dispatch and arrival observations.
@@ -117,12 +122,13 @@ files manually; validated internal manifests remain part of the engine.
   trust registry. For direct observation, call `verify_collected_transfers(run)`
   on the same run, without external sources, registry, or related runs.
 
-A transport exception leaves the corresponding transfer outcome
-indeterminate; it is not proof of rejection or non-delivery. The current
-dispatch and arrival reports use generic outcome codes in this case and
-do not retain the original exception message.
+Transport return values are diagnostic reports, not proof of egress.
+A send exception does not establish rejection or non-delivery; the outgoing
+observer is still consulted. Without observed outgoing bytes, dispatch
+remains unconfirmed. Arrival exceptions leave arrival indeterminate.
+Original exception messages are not retained in these reports.
 
-Native integration is validated in the synthetic regression suite
+The native instruction-capture integration is covered by the synthetic regression suite
 ([CI run 53136882234](https://github.com/TDP-ops/tdp-ai-handoff-integrity-monitor/actions/runs/53136882234)).
 It requires explicit integration with the host workflow and does not
 automatically intercept arbitrary agents or certify production deployment.
@@ -145,7 +151,10 @@ them to this repository.
    artifact through the host transport. The receiver callback returns
    actual received bytes, `False` for an explicit negative result, or
    `None` for an indeterminate result. The sender callback returns
-   `True` only for confirmed transport acceptance, not remote receipt.
+   `True` for transport acceptance, `False` for rejection, or `None` for
+   an indeterminate result. None of these values proves egress. Bind
+   `observe_egress` once to the actual transport boundary, independently
+   of the send callback, using the transfer context to identify the record.
 4. For separate trust domains, enroll participant keys and signed-report
    sources in the verifier-owned `ReceiverTrustRegistry`. Keep signing
    keys at their respective boundaries. For same-process direct
@@ -216,7 +225,8 @@ run_b = TransferRun(steps=["A", "B"], run_id=run_a.run_id,
                     plan_version=run_a.plan_version)
 
 sender = ObservedSender(
-    send=host_send, sender_id="S", key_id="KS",
+    send=host_send, observe_egress=host_observe_egress,
+    sender_id="S", key_id="KS",
     private_key=sender_key,
     resolve=lambda request: dict(run=run_a, **request),
 )
@@ -230,6 +240,7 @@ receiver = ObservedReceiver(
 )
 
 # host_send(data, context, request) carries context["transfer"].
+# host_observe_egress(context) reads actual emitted bytes for this transfer.
 # host_receive(context, message) returns locally observed bytes.
 outgoing = sender.send(dict(
     from_step="A", to_step="B", file_path=source_path,
@@ -246,7 +257,7 @@ result = verify_collected_transfers(
 )
 ```
 
-For a complete executable synthetic example, including temporary files,
+For native integration test fixtures, including temporary files,
 key enrollment, report-source enrollment and verification assertions, see
 [`test_native_run_feeds_existing_verifier_without_manifest_files`](tests/test_native_transfer_context.py)
 in the native integration regression suite. The test can be run from the
